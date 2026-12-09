@@ -62,8 +62,7 @@
 # dir     a project directory. check and offline run inside it and results go
 #         to <dir>/time-results/ instead of the bridge's own store.
 # mail    an address that receives each result the bridge itself writes (offline
-#         output, failures), through $TIME_MAILER (default: the mail bridge when
-#         ~/.config/iac/mail exists, else mail).
+#         output, failures), through $TIME_MAILER (default: mail).
 # tell    a second board name that gets the outcome: the result of an offline
 #         command, and every failure. A live agent that takes the task is asked
 #         to report there too. With a phone bridge on the board this is how a
@@ -97,9 +96,6 @@ CHECK_TIMEOUT=${TIME_CHECK_TIMEOUT:-60}         # seconds before a check counts 
 TIME_HOME=$(readlink -m "${IAC_TIME_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/iac-time}")
 LOG=$TIME_HOME/runs.log
 MAILER=${TIME_MAILER:-mail}                     # called as: $MAILER -s <subject> <address> < result
-if [ -z "${TIME_MAILER:-}" ] && [ -r "${MAIL_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/iac/mail}" ]; then
-    MAILER=$(dirname "$SELF")/../examples/mail_bridge.py    # the mail bridge is configured: send through it
-fi
 UNITS=${IAC_TIME_UNITS:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
 sc() { ${TIME_SYSTEMCTL:-systemctl --user} "$@"; }   # tests point both elsewhere
 VERBS="add set pause resume remove list show status result prune run install help"

@@ -15,8 +15,8 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 case ${1:-} in
-    mail)     prog=$root/examples/mail_bridge.py ;;
-    telegram) prog=$root/examples/tg_bridge.sh ;;
+    mail)     prog=$root/bridges/mail_bridge.py ;;
+    telegram) prog=$root/bridges/tg_bridge.sh ;;
     *) echo "usage: service.sh mail|telegram [remove]" >&2; exit 1 ;;
 esac
 name=iac-$1

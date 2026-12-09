@@ -3,7 +3,7 @@
 # Telegram's Bot API (getMe, getUpdates, sendMessage), so both directions are
 # exercised with no account and no network.
 #
-# Usage:  bash examples/tg_test.sh [path-to-iac]      (default ./iac)
+# Usage:  bash bridges/tg_test.sh [path-to-iac]      (default ./iac)
 # Exit:   0 all passed, 1 a test failed, 77 skipped (a tool this needs is absent)
 
 IAC=${1:-./iac}

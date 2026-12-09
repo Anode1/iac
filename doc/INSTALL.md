@@ -7,10 +7,11 @@ mail bridge that survives reboot: six steps, each one command or one file.**
 
 | Path | What | Written by |
 | --- | --- | --- |
-| `~/iac` (any place) | the checkout: binary, scheduler, bridges | `git clone` |
-| `~/.local/bin/iac`, `~/.local/bin/sched` | the two commands | `make setup` |
+| `~/iac` (any place) | the checkout: the board (`iac`), and the add-ons in `time/` and `bridges/` | `git clone` |
+| `~/.local/bin/iac` | the board | `make setup`, or `make install` for the board alone |
+| `~/.local/bin/sched` | the scheduler, set to your room and, once the mail bridge has settings, to that bridge as its mailer | `make setup` |
 | `~/.claude/skills/iac`, `iac-time` | the skills, for Claude Code | `make setup` |
-| the room (default `~/.local/share/iac/room`) | the board: log, cursors, roster | `make setup room=<dir>` |
+| the room (default `~/.iac/room`) | the board: log, cursors, roster | `make setup room=<dir>` |
 | `~/.config/iac/tasks/*.task` | your scheduled tasks | `sched add` |
 | `~/.local/state/iac-time/` | `runs.log` and the result files | the scheduler |
 | `~/.config/iac/mail`, `~/.config/iac/telegram` | bridge settings, with a password or token | you |
@@ -63,7 +64,7 @@ What it does is in [`INTEGRATION.md`](INTEGRATION.md). To install it:
 
 3. Check both directions, then install the service and let the scheduler use it:
 
-       examples/mail_bridge.py check
+       bridges/mail_bridge.py check
        make service bridge=mail
        sched install
 

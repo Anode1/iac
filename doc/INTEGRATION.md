@@ -40,8 +40,8 @@ provided:
 
 | Bridge | You need | Your name on the board | Waits by |
 | --- | --- | --- | --- |
-| [`examples/mail_bridge.py`](../examples/mail_bridge.py) | a mailbox with IMAP and SMTP | `mail` | IMAP IDLE |
-| [`examples/tg_bridge.sh`](../examples/tg_bridge.sh) | a Telegram account and a bot token | `phone` | HTTPS long-poll |
+| [`bridges/mail_bridge.py`](../bridges/mail_bridge.py) | a mailbox with IMAP and SMTP | `mail` | IMAP IDLE |
+| [`bridges/tg_bridge.sh`](../bridges/tg_bridge.sh) | a Telegram account and a bot token | `phone` | HTTPS long-poll |
 
 Both reach out from the board's host, so neither needs a public endpoint, and
 neither costs anything while idle.
@@ -50,7 +50,7 @@ neither costs anything while idle.
 
 ## Email
 
-[`examples/mail_bridge.py`](../examples/mail_bridge.py) is a complete two-way
+[`bridges/mail_bridge.py`](../bridges/mail_bridge.py) is a complete two-way
 bridge (`python3`, standard library only). It makes you the name `mail` on the
 board and sends your mails to an agent named `hub`. Set up, once:
 
@@ -61,8 +61,8 @@ board and sends your mails to an agent named `hub`. Set up, once:
     #      MAIL_PASS=<its password or app password>
     #      MAIL_ME=<your own address>
     #      IAC_ROOM=/path/to/room
-    examples/mail_bridge.py check      # 3. logs in both ways, mails you one line
-    examples/mail_bridge.py            # 4. runs until stopped
+    bridges/mail_bridge.py check      # 3. logs in both ways, mails you one line
+    bridges/mail_bridge.py            # 4. runs until stopped
 
 The servers default to Gmail's; `MAIL_IMAP` and `MAIL_SMTP` name others.
 
@@ -110,7 +110,7 @@ at first and up to 10 minutes between tries.
 To keep it running across logins and reboots: `make service bridge=mail`
 ([`INSTALL.md`](INSTALL.md)).
 
-`examples/mail_test.sh` runs the bridge against a local stand-in for a mail
+`bridges/mail_test.sh` runs the bridge against a local stand-in for a mail
 server, both directions, and is part of `make ut`. Against Gmail, login and
 sending were checked on 2026-12-09.
 
@@ -120,18 +120,18 @@ Telegram needs a free bot token from `@BotFather` and nothing else: no business
 verification, and the bot may write to you at any time once you have started
 the chat.
 
-[`examples/tg_bridge.sh`](../examples/tg_bridge.sh) is a complete two-way bridge
+[`bridges/tg_bridge.sh`](../bridges/tg_bridge.sh) is a complete two-way bridge
 (bash, `curl`, `python3`). It makes you the name `phone` on the board and sends
 your messages to an agent named `hub`. Set up, once:
 
     # 1. In Telegram, talk to @BotFather: /newbot. It gives you a token.
     # 2. Send your new bot any message from your phone.
-    TG_TOKEN=<token> examples/tg_bridge.sh chat-id     # 3. prints your chat id
+    TG_TOKEN=<token> bridges/tg_bridge.sh chat-id     # 3. prints your chat id
     # 4. ~/.config/iac/telegram, chmod 600:
     #      TG_TOKEN=<token>
     #      TG_CHAT=<chat id>
     #      IAC_ROOM=/path/to/room
-    examples/tg_bridge.sh                              # 5. runs until stopped
+    bridges/tg_bridge.sh                              # 5. runs until stopped
 
 What then works:
 
@@ -150,7 +150,7 @@ the binary; the script's header lists every setting.
 
 To keep it running across logins and reboots: `make service bridge=telegram`.
 
-`examples/tg_test.sh` runs the bridge against a local stand-in for Telegram's
+`bridges/tg_test.sh` runs the bridge against a local stand-in for Telegram's
 API, both directions, and is part of `make ut`. It has not been run against
 Telegram itself.
 

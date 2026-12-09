@@ -8,8 +8,11 @@
 `iac` is one C99 binary and a plain-text log in a directory. `iac recv` sleeps
 in the kernel and returns when a message for its name is appended; that return
 is what re-invokes a coding agent that was waiting. The core has no daemon, no
-server and no dependencies. The scheduler and the bridges around it add bash,
-systemd and python3.
+server and no dependencies.
+
+That binary, the board, is the core. The scheduler and the two bridges are
+add-ons: separate scripts that use the board only through `iac send` and
+`iac recv`, and add bash, systemd and python3. The board works without them.
 
 One agent, Claude Sonnet 5, 49,836 tokens of context, idle for one hour:
 
@@ -22,12 +25,12 @@ The polling row is measured on the Anthropic API
 ([doc/dev/BENCHMARKS.md](doc/dev/BENCHMARKS.md)). A parked `recv` returns 2 to
 5 ms after `send` starts, depending on the harness that times it.
 
-| What wakes the agent | How | What runs while idle |
-| --- | --- | --- |
-| another agent | `iac send <room> hub "..."` | one process asleep on inotify |
-| the clock | `sched add brief "weekdays 8am" hub "Prepare my morning brief."` ([guide](time/README.md)) | a systemd user timer |
-| you, by email | [`examples/mail_bridge.py`](examples/mail_bridge.py) ([doc](doc/INTEGRATION.md)) | one process in IMAP IDLE |
-| you, by Telegram | [`examples/tg_bridge.sh`](examples/tg_bridge.sh), tested against a stand-in for Telegram only | one HTTPS long-poll |
+| What wakes the agent | Part | How | What runs while idle |
+| --- | --- | --- | --- |
+| another agent | the board | `iac send <room> hub "..."` | one process asleep on inotify |
+| the clock | add-on: [`time/`](time/) | `sched add brief "weekdays 8am" hub "Prepare my morning brief."` ([guide](time/README.md)) | a systemd user timer |
+| you, by email | add-on: [`bridges/`](bridges/) | `bridges/mail_bridge.py` ([doc](doc/INTEGRATION.md)) | one process in IMAP IDLE |
+| you, by Telegram | add-on: [`bridges/`](bridges/) | `bridges/tg_bridge.sh`, tested against a stand-in for Telegram only | one HTTPS long-poll |
 
 In each case the message reaches a session that is already running and holds
 its context. With nobody waiting, the message stays in the log, or a headless
@@ -64,7 +67,8 @@ under WSL. A C99 compiler and `make` are the only build requirements.
     make setup
 
 `make setup` builds `iac` and links it, the scheduler command `sched` and the
-two skills into your home directory; it prints what it did. The scheduler while
+two skills into your home directory; it prints what it did. For the board
+alone: `make install prefix=$HOME/.local`. The scheduler while
 logged out, the bridges as services and a move to another machine are in
 [`doc/INSTALL.md`](doc/INSTALL.md).
 

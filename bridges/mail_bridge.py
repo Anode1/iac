@@ -18,8 +18,8 @@ Set up, once:
        MAIL_PASS=<its password or app password>
        MAIL_ME=<your own address>
        IAC_ROOM=/path/to/room
-  3. examples/mail_bridge.py check       # logs in both ways, mails you one line
-  4. examples/mail_bridge.py             # runs until stopped
+  3. bridges/mail_bridge.py check       # logs in both ways, mails you one line
+  4. bridges/mail_bridge.py             # runs until stopped
 
 Settings (environment, or that file; the environment wins):
   MAIL_USER     the mailbox the bridge logs in to, and the From of what it sends

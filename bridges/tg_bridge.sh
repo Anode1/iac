@@ -14,12 +14,12 @@
 # Set up, once:
 #   1. In Telegram, talk to @BotFather: /newbot. It gives you a token.
 #   2. Send your new bot any message from your phone.
-#   3. TG_TOKEN=<token> examples/tg_bridge.sh chat-id      # prints your chat id
+#   3. TG_TOKEN=<token> bridges/tg_bridge.sh chat-id      # prints your chat id
 #   4. Put both in ~/.config/iac/telegram (chmod 600), one per line:
 #        TG_TOKEN=<token>
 #        TG_CHAT=<chat id>
 #        IAC_ROOM=/path/to/room
-#   5. examples/tg_bridge.sh                                # runs until stopped
+#   5. bridges/tg_bridge.sh                                # runs until stopped
 #
 # Settings (environment, or that file; the environment wins):
 #   TG_TOKEN    the bot token

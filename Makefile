@@ -27,17 +27,18 @@ $(BIN): $(OBJS)
 ut: $(BIN) tests
 	./tests
 	bash time/tests.sh ./$(BIN) || [ $$? -eq 77 ]
-	bash examples/tg_test.sh ./$(BIN) || [ $$? -eq 77 ]
-	bash examples/mail_test.sh ./$(BIN) || [ $$? -eq 77 ]
+	bash bridges/tg_test.sh ./$(BIN) || [ $$? -eq 77 ]
+	bash bridges/mail_test.sh ./$(BIN) || [ $$? -eq 77 ]
+	bash scripts/tests.sh ./$(BIN)
 
 tests: tests.c
 	$(CC) $(CFLAGS) -o tests tests.c
 
-# Reference examples (not part of iac): the keyboard-priority driver (C) and the
-# bridges and the scheduler (syntax-checked here; make ut runs them).
+# The keyboard-priority driver (an example, compiled here) and a syntax check
+# of the add-ons: the bridges and the scheduler. make ut runs their tests.
 examples: examples/kbd_driver
-	bash -n examples/tg_bridge.sh
-	python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' examples/mail_bridge.py
+	bash -n bridges/tg_bridge.sh
+	python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bridges/mail_bridge.py
 	bash -n time/time_bridge.sh
 examples/kbd_driver: examples/kbd_driver.c
 	$(CC) $(CFLAGS) -o $@ examples/kbd_driver.c $(LDFLAGS)

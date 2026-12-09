@@ -1,23 +1,25 @@
 #!/bin/sh
 # setup.sh: from a fresh checkout to a working board and scheduler, in one step.
 #
-#   sh scripts/setup.sh [room]        (room defaults to ~/.local/share/iac/room)
+#   sh scripts/setup.sh [room]        (room defaults to ~/.iac/room)
 #
 # It builds iac, then links into your home directory (nothing is copied, so
 # `git pull && make` updates everything):
 #   ~/.local/bin/iac      the board
-#   ~/.local/bin/sched    the scheduler, set to your room
+#   ~/.local/bin/sched    the scheduler, set to your room, and to the mail
+#                         bridge as its mailer once ~/.config/iac/mail exists
 #   ~/.claude/skills/     the two skills, if you use Claude Code
 # Run it again to change the room. Undo: remove those links.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-room=${1:-${XDG_DATA_HOME:-$HOME/.local/share}/iac/room}
+room=${1:-$HOME/.iac/room}
 bin=$HOME/.local/bin
 
 command -v cc >/dev/null 2>&1 || { echo "setup: a C compiler (cc) is needed to build iac" >&2; exit 1; }
 make -C "$root" >/dev/null
-mkdir -p "$bin" "$room"
+mkdir -p "$bin"
+[ -d "$room" ] || { mkdir -p "$room" && chmod 700 "$room"; }    # a new board is private to its owner
 room=$(cd "$room" && pwd)
 
 ln -sfn "$root/iac" "$bin/iac"
@@ -27,7 +29,9 @@ cat >"$bin/sched" <<SCHED
 # sched: the iac scheduler with this user's board. Written by scripts/setup.sh.
 [ -n "\${IAC_ROOM:-}" ] || IAC_ROOM=$(sq "$room")
 [ -n "\${IAC:-}" ] || IAC=$(sq "$root/iac")
-export IAC_ROOM IAC TIME_CMD=sched
+# with the mail bridge set up, results of tasks with --mail go out through it
+[ -n "\${TIME_MAILER:-}" ] || [ ! -r "\${XDG_CONFIG_HOME:-\$HOME/.config}/iac/mail" ] || TIME_MAILER=$(sq "$root/bridges/mail_bridge.py")
+export IAC_ROOM IAC TIME_CMD=sched \${TIME_MAILER:+TIME_MAILER}
 exec $(sq "$root/time/time_bridge.sh") "\$@"
 SCHED
 chmod +x "$bin/sched"
