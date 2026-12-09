@@ -632,9 +632,10 @@ int main(void)
     /* 66. an expired claim on my own task does not make my recv tick: it sleeps until something can change */
     snprintf(room, sizeof room, "%s/r66", base);
     IS("asleep\n", sh("R=%s; IAC_FROM=boss ./iac send $R '?' -- t; IAC_CLAIM_TTL=1 ./iac recv $R wk 1 >/dev/null 2>&1; sleep 2;"
-                    " IAC_CLAIM_TTL=1 ./iac recv $R boss 5 >/dev/null 2>&1 & p=$!; sleep 2.5;"
-                    " n=$(awk '/^voluntary_ctxt_switches/{print $2}' /proc/$p/status 2>/dev/null); kill $p 2>/dev/null;"
-                    " [ -z \"$n\" ] || [ \"$n\" -lt 8 ] && echo asleep || echo \"woke $n times\"", room),
+                    " IAC_CLAIM_TTL=1 ./iac recv $R boss 5 >/dev/null 2>&1 & p=$!;"
+                    " v() { awk '/^voluntary_ctxt_switches/{print $2}' /proc/$p/status 2>/dev/null; };"
+                    " sleep 1; a=$(v); sleep 2; b=$(v); kill $p 2>/dev/null;"      /* count once it is parked: start-up has switches of its own */
+                    " [ -z \"$b\" ] || [ $((b - a)) -lt 3 ] && echo asleep || echo \"woke $((b - a)) times\"", room),
        "wait: an unstealable expired claim costs no wakeups");
 
     /* 67. a write limit of zero leaves the roster entry as it was */
