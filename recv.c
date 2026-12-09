@@ -1,225 +1,226 @@
 /* iac -- see recv.h.
  * Copyright (c) 2026 Vasili Gavrilov. ISC License; see LICENSE. */
 #include "recv.h"
+#include "log.h"
 #include "frame.h"
 #include "claim.h"
 #include "presence.h"
 #include "common.h"
 #include "constants.h"
 
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
-#include <sys/stat.h>
 #if defined(__linux__)
 #include <sys/inotify.h>        /* wake recv on log append, not on a fixed poll */
 #include <poll.h>
 #endif
 
-/* An inotify fd for waking on <room>/log changes, or -1 (non-Linux, or on error -> poll). */
-static int watch_open(void)
+#define ALONE_MS 2000           /* how often -e looks at the roster */
+
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* An inotify fd watching ROOM, so the log's creation (the first message, or a
+ * compaction putting a new file in place) is an event. -1 on non-Linux, or
+ * when no inotify instance or watch is to be had: the caller then re-checks
+ * every IAC_POLL_MS. */
+static int watch_open(const char *room)
 {
 #if defined(__linux__)
-    return inotify_init1(IN_NONBLOCK);
+    int ino = inotify_init1(IN_NONBLOCK);
+    if (ino >= 0 && inotify_add_watch(ino, room, IN_CREATE | IN_MOVED_TO) < 0) { close(ino); ino = -1; }
+    return ino;
 #else
+    (void)room;
     return -1;
 #endif
 }
 
-/* One idle interval: block up to IAC_POLL_MS for LOGP to change. Linux waits on
- * inotify (kernel wake on append -- sub-ms, 0% CPU); otherwise a plain sleep.
- * Either way it returns within IAC_POLL_MS, so the caller's scan/timeout tick is
- * unchanged -- inotify only makes the wait wake early on a real append. */
-static void idle_wait(int ino, const char *logp)
+/* Watch the log for appends. Called before every scan, so an append that lands
+ * after the scan read the log's size is already a queued event and the wait
+ * that follows returns at once. Idempotent; fails harmlessly until the log exists. */
+static void watch_log(int ino, const char *logp)
 {
+#if defined(__linux__)
+    if (ino >= 0) inotify_add_watch(ino, logp, IN_MODIFY);
+#else
+    (void)ino; (void)logp;
+#endif
+}
+
+/* Sleep until the room changes or MS elapse. With inotify this is one poll(2):
+ * the process is off the CPU until the kernel has an event for it. Without
+ * inotify it sleeps at most IAC_POLL_MS and the caller looks again. On a mount
+ * where inotify exists but stays silent for other hosts' writes (NFS), setting
+ * $IAC_POLL_MS bounds the sleep the same way. */
+static void idle_wait(int ino, long long ms)
+{
+    const char *e = getenv("IAC_POLL_MS");
+    long cap = (e != NULL) ? atol(e) : 0;
+    if (cap > 0 && ms > cap) ms = cap;
+    if (ms < 0) ms = 0;
 #if defined(__linux__)
     if (ino >= 0) {
         struct pollfd pfd = { ino, POLLIN, 0 };
         char buf[4096];
-        inotify_add_watch(ino, logp, IN_MODIFY);   /* idempotent; catches on once the log exists */
-        if (poll(&pfd, 1, IAC_POLL_MS) > 0) while (read(ino, buf, sizeof buf) > 0) { }
+        if (poll(&pfd, 1, ms > INT_MAX ? INT_MAX : (int)ms) > 0) while (read(ino, buf, sizeof buf) > 0) { }
         return;
     }
 #else
-    (void)ino; (void)logp;
+    (void)ino;
 #endif
-    { struct timespec s = { 0, IAC_POLL_MS * 1000000L }; nanosleep(&s, NULL); }
+    if (ms > IAC_POLL_MS) ms = IAC_POLL_MS;
+    { struct timespec s = { 0, (long)ms * 1000000L }; nanosleep(&s, NULL); }
 }
 
-static int recv_loop(const char *room, const char *me, int timeout_s, int ino, int all, int stale_s)
+/* Deliver the frames for ME from my cursor on, advancing it. ONE: stop after
+ * the first. CLAIMS: compete for "?" tasks (follow does not). SEP: a newline
+ * after each body. Damage in the log is skipped and reported, so one bad
+ * stretch costs the frames inside it and nothing after. Returns the number
+ * delivered, or -1 with *ERR set after an error that was reported. */
+static int scan(const char *room, const char *me, const char *curp, int one, int claims, int sep, int *err)
 {
-    char logp[4096], curp[4096], hdr[8192], from[256], to[4096];
-    long cursor, epoch, frame_end;
+    char from[IAC_FROM_BUF], to[IAC_TO_BUF];
+    long cursor, start, epoch, next;
     size_t len;
-    int waited_ms = 0, limit_ms = timeout_s * 1000, rc = 0, got = 0, ticks = 0;
-    FILE *f = NULL;                                      /* held across the frame scan; closed once at `done` */
+    int got = 0, k;
+    roomlog l;
 
-    if (p_log(logp, sizeof logp, room)) return die_path();
-    if (p_cur(curp, sizeof curp, room, me)) return die_path();
-    cursor = read_cursor(curp);
-
-    for (;;) {
-        struct stat st;
-        if (stat(logp, &st) == 0 && st.st_size > cursor) {
-            f = fopen(logp, "r");
-            if (f == NULL) { rc = die("cannot open room log"); goto done; }
-            if (fseek(f, cursor, SEEK_SET) != 0) { rc = die("seek failed"); goto done; }
-            for (;;) {                                  /* scan frames forward */
-                if (fgets(hdr, sizeof hdr, f) == NULL || strchr(hdr, '\n') == NULL)
-                    break;                              /* no whole header yet */
-                if (sscanf(hdr, "%255[^|]|%4095[^|]|%ld|%zu", from, to, &epoch, &len) != 4) {
-                    rc = die("corrupt frame"); goto done;
-                }
-                frame_end = cursor + (long)strlen(hdr) + (long)len + 1;
-                if (st.st_size < frame_end) break;      /* body not fully there */
-                {
-                    int is_claim = (strcmp(to, "?") == 0);
-                    int mine = (strcmp(from, me) != 0) && (is_claim || to_me(to, me));
-                    if (mine && is_claim && !claim_fresh(room, cursor, me)) mine = 0;   /* a peer claimed it */
-                    if (mine) {
-                        if (len > sizeof g_body) { rc = die("message too large"); goto done; }
-                        if (fread(g_body, 1, len, f) != len) { rc = die("short read"); goto done; }
-                        if (is_claim)   /* id lets the worker `iac ack` on completion */
-                            fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, cursor);
-                        else
-                            fprintf(stderr, "iac: from %s to %s at %ld\n", from, to, epoch);
-                        fwrite(g_body, 1, len, stdout);
-                        if (all) fputc('\n', stdout);   /* separate successive bodies, as drain does */
-                        fflush(stdout);
-                        write_cursor(curp, frame_end);
-                        got = 1;
-                        if (!all) { rc = 0; goto done; }
-                    }
-                }
-                cursor = frame_end;                     /* not for me (or lost claim): skip on */
-                if (fseek(f, cursor, SEEK_SET) != 0) { rc = die("seek failed"); goto done; }
-            }
-            fclose(f); f = NULL;
-            write_cursor(curp, cursor);                 /* persist scan progress */
-            if (got) { rc = 0; goto done; }             /* -a: the burst is delivered */
-        }
-        if (recover_orphan(room, me)) { rc = 0; goto done; }   /* re-run a dead worker's task */
-        if (stale_s > 0 && ++ticks % 20 == 0 && presence_alone(room, me, stale_s)) {
-            fprintf(stderr, "iac: alone in %s (no peer active within %ds)\n", room, stale_s);
-            rc = 3; goto done;                          /* -e: everyone else is gone */
-        }
-        if (waited_ms >= limit_ms) { rc = 1; goto done; }      /* nothing for me in time */
-        idle_wait(ino, logp);                           /* wake on append (inotify) or after the tick */
-        waited_ms += IAC_POLL_MS;
+    k = log_open(&l, room);
+    if (k == 1) return 0;                               /* no log yet: nothing to read */
+    if (k != 0) { *err = k; return -1; }
+    cursor = start = read_cursor(curp);
+    if (cursor < l.base) {
+        if (cursor > 0) fprintf(stderr, "iac: %ld byte(s) before %s's cursor were compacted away\n", l.base - cursor, me);
+        cursor = l.base;
     }
-done:
-    if (f != NULL) fclose(f);
-    return rc;
+    if (cursor > l.end) {
+        /* the log was replaced by a shorter one: everything in it is unread here */
+        fprintf(stderr, "iac: %s's cursor was past the end of the log (the log was replaced); reading it from its start\n", me);
+        cursor = l.base;
+    }
+    while ((k = log_frame(&l, cursor, from, to, &epoch, &len, &next)) != FRAME_END) {
+        int is_claim, mine, whole = (k == FRAME_OK);
+        if (whole) {
+            is_claim = (strcmp(to, "?") == 0);
+            mine = strcmp(from, me) != 0 && (is_claim ? claims : to_me(to, me));
+            if (!mine) { cursor = next; continue; }
+            whole = (log_body(&l, g_body, len) == 0);
+            /* claim only a task that is whole: a damaged one must not be taken and then dropped */
+            if (whole && is_claim && !claim_fresh(room, cursor, me)) { cursor = next; continue; }
+        }
+        if (!whole) {                                   /* not a frame, or its body is cut short */
+            next = log_resync(&l, cursor);
+            fprintf(stderr, "iac: skipped %ld damaged byte(s) of the log at offset %ld\n", next - cursor, cursor);
+            cursor = next;
+            continue;
+        }
+        if (is_claim)   /* the id lets the worker `iac ack` on completion */
+            fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, cursor);
+        else
+            fprintf(stderr, "iac: from %s to %s at %ld\n", from, to, epoch);
+        if (fwrite(g_body, 1, len, stdout) != len || (sep && fputc('\n', stdout) == EOF) || fflush(stdout) != 0) {
+            *err = die("cannot write the message to stdout; it stays unread");
+            got = -1; break;                            /* the cursor stays before this frame */
+        }
+        cursor = start = next;
+        if (write_cursor(curp, cursor) != 0) { *err = die_at("cannot write the cursor", curp); got = -1; break; }
+        got++;
+        if (one) break;
+    }
+    if (got >= 0 && cursor != start && write_cursor(curp, cursor) != 0) {   /* persist the frames skipped */
+        *err = die_at("cannot write the cursor", curp); got = -1;
+    }
+    log_close(&l);
+    return got;
 }
 
-/* recv, wrapped to hold presence + an inotify wake for the whole blocking wait.
- * all=1 (-a): after the first message, deliver every further frame already
- * queued for me in the same return -- one wakeup per burst, not per frame,
- * so an LLM seat pays one turn where recv-then-drain would cost two.
- * stale_s>0 (-e): exit 3 when others are registered and none is online or
- * seen within stale_s -- the C child watches the roster so a seat never
- * spends model turns discovering that its peers are gone. */
+/* recv: hold presence and a kernel wait until a message for ME is delivered.
+ * all=1 (-a): deliver every frame already queued for me in the same return,
+ * one wakeup per burst, so an LLM seat pays one turn where recv-then-drain
+ * would cost two. stale_s>0 (-e): exit 3 when others are registered and none
+ * is online or seen within stale_s, so a seat never spends model turns
+ * discovering that its peers are gone.
+ *
+ * The wait ends on an append, on the timeout, when an unacked "?" claim comes
+ * up for re-claiming, or (with -e) every ALONE_MS. Nothing else wakes it. */
 int cmd_recv(const char *room, const char *me, int timeout_s, int all, int stale_s)
 {
-    int pfd = presence_enter(room, me);
-    int ino = watch_open();
-    int rc = recv_loop(room, me, timeout_s, ino, all, stale_s);
-    if (ino >= 0) close(ino);
-    if (pfd >= 0) close(pfd);
-    return rc;
-}
+    char logp[4096], curp[4096];
+    long long deadline, next_alone, left;
+    long exp;
+    int pfd, ino, rc = 0, n;
 
-/* drain: one non-blocking sweep -- deliver EVERY queued frame for me in order (claiming fresh "?" too), advance past all. exit 0 if any, 1 if empty. */
-int cmd_drain(const char *room, const char *me)
-{
-    char logp[4096], curp[4096], hdr[8192], from[256], to[4096];
-    long cursor, epoch, frame_end;
-    size_t len;
-    int got = 0, pfd, rc;
-    struct stat st;
-    FILE *f;
-    if (p_log(logp, sizeof logp, room) || p_cur(curp, sizeof curp, room, me)) return die_path();
-    pfd = presence_enter(room, me);          /* stamp last-seen; drain is instant, no need to hold the lock */
-    if (pfd >= 0) close(pfd);
-    cursor = read_cursor(curp);
-    if (stat(logp, &st) != 0 || st.st_size <= cursor) return 1;   /* empty box */
-    f = fopen(logp, "r");
-    if (f == NULL) return die("cannot open room log");
-    if (fseek(f, cursor, SEEK_SET) != 0) { rc = die("seek failed"); goto done; }
-    for (;;) {
-        int is_claim, mine;
-        if (fgets(hdr, sizeof hdr, f) == NULL || strchr(hdr, '\n') == NULL) break;
-        if (sscanf(hdr, "%255[^|]|%4095[^|]|%ld|%zu", from, to, &epoch, &len) != 4) { rc = die("corrupt frame"); goto done; }
-        frame_end = cursor + (long)strlen(hdr) + (long)len + 1;
-        if (st.st_size < frame_end) break;       /* body not fully written yet */
-        is_claim = (strcmp(to, "?") == 0);
-        mine = (strcmp(from, me) != 0) && (is_claim ? claim_fresh(room, cursor, me) : to_me(to, me));
-        if (mine) {
-            if (len > sizeof g_body) { rc = die("message too large"); goto done; }
-            if (fread(g_body, 1, len, f) != len) { rc = die("short read"); goto done; }
-            if (is_claim) fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, cursor);
-            else fprintf(stderr, "iac: from %s to %s at %ld\n", from, to, epoch);
-            fwrite(g_body, 1, len, stdout);
-            fputc('\n', stdout);                 /* separate successive bodies */
-            got++;
-        }
-        cursor = frame_end;
-        if (fseek(f, cursor, SEEK_SET) != 0) { rc = die("seek failed"); goto done; }
-    }
-    write_cursor(curp, cursor);
-    fflush(stdout);
-    rc = got > 0 ? 0 : 1;
-done:
-    fclose(f);
-    return rc;
-}
-
-/* tail -f for my messages: stream each frame for me as it lands (never claims "?"); return after IDLE_S of silence. */
-int cmd_follow(const char *room, const char *me, int idle_s)
-{
-    char logp[4096], curp[4096], hdr[8192], from[256], to[4096];
-    long cursor, epoch, frame_end;
-    size_t len;
-    int waited_ms = 0, limit_ms = idle_s * 1000, pfd, ino;
     if (p_log(logp, sizeof logp, room) || p_cur(curp, sizeof curp, room, me)) return die_path();
     pfd = presence_enter(room, me);
-    ino = watch_open();
-    cursor = read_cursor(curp);
+    ino = watch_open(room);
+    deadline = now_ms() + (long long)timeout_s * 1000;
+    next_alone = now_ms() + ALONE_MS;
     for (;;) {
-        struct stat st;
-        int got = 0;
-        if (stat(logp, &st) == 0 && st.st_size > cursor) {
-            FILE *f = fopen(logp, "r");
-            if (f != NULL && fseek(f, cursor, SEEK_SET) == 0) {
-                for (;;) {
-                    if (fgets(hdr, sizeof hdr, f) == NULL || strchr(hdr, '\n') == NULL) break;
-                    if (sscanf(hdr, "%255[^|]|%4095[^|]|%ld|%zu", from, to, &epoch, &len) != 4) break;
-                    frame_end = cursor + (long)strlen(hdr) + (long)len + 1;
-                    if (st.st_size < frame_end) break;             /* body not all there yet */
-                    if (strcmp(from, me) != 0 && strcmp(to, "?") != 0 && to_me(to, me) &&
-                        len <= sizeof g_body && fread(g_body, 1, len, f) == len) {
-                        fprintf(stderr, "iac: from %s to %s at %ld\n", from, to, epoch);
-                        fwrite(g_body, 1, len, stdout);
-                        fputc('\n', stdout);
-                        fflush(stdout);
-                        got = 1;
-                    }
-                    cursor = frame_end;
-                    if (fseek(f, cursor, SEEK_SET) != 0) break;
-                }
+        watch_log(ino, logp);
+        n = scan(room, me, curp, !all, 1, all, &rc);
+        if (n != 0) { if (n > 0) rc = 0; break; }
+        if (recover_orphan(room, me, &exp)) { rc = 0; break; }  /* re-run a dead worker's task */
+        if (stale_s > 0 && now_ms() >= next_alone) {
+            if (presence_alone(room, me, stale_s)) {
+                fprintf(stderr, "iac: alone in %s (no peer active within %ds)\n", room, stale_s);
+                rc = 3; break;                                  /* -e: everyone else is gone */
             }
-            if (f != NULL) fclose(f);
-            write_cursor(curp, cursor);
+            next_alone = now_ms() + ALONE_MS;
         }
-        if (got) waited_ms = 0;                                    /* activity resets the idle clock */
-        else {
-            if (waited_ms >= limit_ms) break;
-            idle_wait(ino, logp);                                  /* wake on append or after the tick */
-            waited_ms += IAC_POLL_MS;
-        }
+        left = deadline - now_ms();
+        if (left <= 0) { rc = 1; break; }                       /* nothing for me in time */
+        if (exp >= 0 && (long long)exp * 1000 < left) left = (long long)exp * 1000;
+        if (stale_s > 0 && left > ALONE_MS) left = ALONE_MS;
+        idle_wait(ino, left);
     }
     if (ino >= 0) close(ino);
     if (pfd >= 0) close(pfd);
-    return 0;
+    return rc;
+}
+
+/* drain: one non-blocking sweep. Deliver every queued frame for me in order,
+ * claiming fresh "?" too. Exit 0 if any, 1 if none. */
+int cmd_drain(const char *room, const char *me)
+{
+    char curp[4096];
+    int pfd, n, rc = 0;
+    if (p_cur(curp, sizeof curp, room, me)) return die_path();
+    pfd = presence_enter(room, me);          /* stamp last-seen; drain is instant, no need to hold the lock */
+    if (pfd >= 0) close(pfd);
+    n = scan(room, me, curp, 0, 1, 1, &rc);
+    return n < 0 ? rc : (n > 0 ? 0 : 1);
+}
+
+/* tail -f for my messages: stream each frame for me as it lands (never claims
+ * "?"); return after IDLE_S of silence. */
+int cmd_follow(const char *room, const char *me, int idle_s)
+{
+    char logp[4096], curp[4096];
+    long long deadline, left;
+    int pfd, ino, n, rc = 0;
+    if (p_log(logp, sizeof logp, room) || p_cur(curp, sizeof curp, room, me)) return die_path();
+    pfd = presence_enter(room, me);
+    ino = watch_open(room);
+    deadline = now_ms() + (long long)idle_s * 1000;
+    for (;;) {
+        watch_log(ino, logp);
+        n = scan(room, me, curp, 0, 0, 1, &rc);
+        if (n < 0) break;
+        if (n > 0) { deadline = now_ms() + (long long)idle_s * 1000; continue; }   /* activity resets the idle clock */
+        left = deadline - now_ms();
+        if (left <= 0) break;
+        idle_wait(ino, left);
+    }
+    if (ino >= 0) close(ino);
+    if (pfd >= 0) close(pfd);
+    return n < 0 ? rc : 0;
 }

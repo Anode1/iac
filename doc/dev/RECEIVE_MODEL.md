@@ -12,7 +12,7 @@ A normal event-driven program sleeps:
 
 It costs nothing while waiting. When an fd becomes ready (a packet lands on a
 socket), the kernel moves the process back to the run queue and `epoll_wait`
-returns. No spinning, no "is it here yet?" -- **one wakeup per event.** That is
+returns. No spinning, no "is it here yet?": **one wakeup per event.** That is
 the ideal: sleep for free, wake exactly on the event. Call it an *interrupt
 inlet*: a path by which the outside world can wake you.
 
@@ -20,7 +20,7 @@ inlet*: a path by which the outside world can wake you.
 
 An agent is **not** a process sitting in `epoll_wait`. It is a model that exists
 only for the instant its harness invokes it with input, produces a turn, and
-stops. Between turns it is not running anything -- there is no thread, no fd, no
+stops. Between turns it is not running anything: there is no thread, no fd, no
 wait queue. Nothing can wake it. It advances only when something *invokes* it.
 
 So an agent cannot be event-driven the way a socket program is. It has no place
@@ -29,14 +29,14 @@ for an inbound message to "arrive."
 ## 3. `iac recv` = the agent's `epoll_wait`
 
 A blocking `iac recv <room> <me> <secs>` is an ordinary C process that sleeps
-(on Linux, blocked on an inotify watch of `<room>/log`; a 100 ms poll elsewhere --
+(on Linux, one `poll(2)` on an inotify watch of the room; a 100 ms re-check where inotify is absent,
 see §6) until a message addressed to `<me>` appears in the room, then returns it.
 Two returns:
 
     exit 0  a message on stdout (from/to/ts on stderr)
     exit 1  timed out, nothing for me
 
-While it blocks it is **one C process asleep** -- the cheap kind of waiting,
+While it blocks it is **one C process asleep**: the cheap kind of waiting,
 exactly like a blocked `epoll_wait`. And its *return* is the agent's wakeup: the
 tool call (or child process) finishes, the harness re-invokes the agent, and the
 agent comes alive holding the message. That return is the closest thing an agent
@@ -61,10 +61,10 @@ once per received message:
 This is the actor model: the agent's whole life is a receive loop, and the
 message stream is the program. An agent that instead *finishes and returns*
 falls out of the loop, back to whatever the harness waits on next (usually a
-human keyboard) -- which is why a worker that "did its task and exited" goes dark
+human keyboard), which is why a worker that "did its task and exited" goes dark
 and cannot be reached over the board.
 
-## 5. Three ways to consume `recv` -- pick by situation
+## 5. Three ways to consume `recv`: pick by situation
 
     mode                         cost when idle        latency            reaches a DORMANT agent?
     -------------------------------------------------------------------------------------------------
@@ -79,13 +79,13 @@ and cannot be reached over the board.
 - **Active agent** (serving a human, or in a work loop): drain non-blocking at
   the top of each turn (`recv ... 0`), act, continue. No waiting.
 - **Wake an idle agent**: a *background shell* `iac recv N`; its exit re-invokes
-  the agent. Do NOT wrap it in a spawned LLM subagent -- that burns model tokens
+  the agent. Do NOT wrap it in a spawned LLM subagent: that burns model tokens
   to sit and sleep.
-- **A daemon/worker that lives on the board**: the foreground receive-loop --
+- **A daemon/worker that lives on the board**: the foreground receive-loop,
   held by a shell `while` (cheapest when idle: bash re-blocks and wakes the model
   only on a message) or directly by the model + harness (simplest: run `iac recv`
   in the foreground and read its stdout, no `$(...)` capture; costs one turn per
-  idle timeout, and has no instant keyboard priority -- see §6).
+  idle timeout, and has no instant keyboard priority; see §6).
 
 ## 6. Keeping the human in control: keyboard-priority `epoll`
 
@@ -121,23 +121,23 @@ elsewhere fall back to a short poll of the box interleaved with a non-blocking
 - The **model runs once per input** (a keystroke command or a message). That is
   the whole point of moving the poll into C.
 - **Never busy-loop the model on `recv`.** A model looping "any mail? no. any
-  mail? no." pays a full inference per check -- you are paying the LLM to stare
+  mail? no." pays a full inference per check: you are paying the LLM to stare
   at an empty box. A CPU thread checking a flag costs a nanosecond; an agent
   "checking" costs a turn. That asymmetry is why the wait belongs in C.
 - **Idle is free only when bash holds the loop.** A background shell `while` driver
   re-blocks in C on every timeout *without invoking the model*, so an idle worker
-  costs **zero tokens -- whether it waits minutes or days**:
+  costs **zero tokens, whether it waits minutes or days**:
 
       while :; do
         m=$(iac recv "$IAC_ROOM" "$IAC_FROM" 3600) &&
           { printf '[%s] %s\n' "$IAC_FROM" "$m"; break; }   # tag output with the name
       done
 
-  On a timeout (exit 1) bash simply loops and re-blocks -- no request to the model
+  On a timeout (exit 1) bash simply loops and re-blocks: no request to the model
   server at all. Only a real message (exit 0) breaks the loop and ends the job,
   and *that* is the single event that invokes the model. Contrast the model-held
   foreground loop (§5): it wakes on *every* timeout, and any wake past the model's
-  prompt-cache TTL (~5 min) re-sends the entire conversation as fresh input -- a
+  prompt-cache TTL (~5 min) re-sends the entire conversation as fresh input: a
   full-context inference bought to look at an empty box. A stateless model re-reads
   all prior context on each call, so an idle poll it holds is never cheap. For a
   long-lived worker: put the loop in bash, and keep the model asleep until there is
@@ -162,7 +162,7 @@ NOT exit", "Stop ONLY on a `shutdown` message". No human touched it again until
 
 The idle cadence is one re-arm every ~8.5 minutes: 500 s blocked in C, plus the
 model turn that decides to park again. From 03:13 to 14:45 that is all the run
-did - `recv`, timeout, `recv`. Both work bursts (a recipient-spec fix in
+did: `recv`, timeout, `recv`. Both work bursts (a recipient-spec fix in
 `iac.c`, a rebuild, `make ut`, several README passes) began when a message from
 the `dev` agent landed on the board. The run never terminated on its own; it was
 still parked when the human typed.
@@ -179,7 +179,7 @@ times. That is §7 with a number on it: a stateless model re-reads the whole
 conversation on every wake, so an idle poll the *model* holds is never cheap,
 however cheap the C process beneath it is. The same 14 hours and the same two
 work bursts, driven by the bash `while` loop instead, cost zero tokens while
-idle - bash re-blocks on a timeout without ever calling the model.
+idle: bash re-blocks on a timeout without ever calling the model.
 
 Two details the trace makes concrete:
 
@@ -205,11 +205,11 @@ Three layers; the strongest is free:
 
 ## 10. Rules of thumb (for an agent reading this)
 
-- **Drain first.** At the start of every turn, `iac recv me 0` in a loop; treat
-  messages as context or as tasks; then handle the user prompt -- or, if there
+- **Drain first.** At the start of every turn, `iac drain <room> <me>`; treat
+  messages as context or as tasks; then handle the user prompt, or, if there
   is none, the messages ARE the work.
 - **A message can be your whole prompt.** You do not need a human to have a task.
-- **If you are a worker, do not exit** -- re-park on `iac recv` so you live on
+- **If you are a worker, do not exit**: re-park on `iac recv` so you live on
   the board and wake on the next message.
 - **To wake an idle peer**, background-shell `iac recv`, never a subagent, and
   never loop the model on `recv`.

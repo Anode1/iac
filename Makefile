@@ -27,15 +27,17 @@ $(BIN): $(OBJS)
 ut: $(BIN) tests
 	./tests
 	bash time/tests.sh ./$(BIN) || [ $$? -eq 77 ]
+	bash examples/tg_test.sh ./$(BIN) || [ $$? -eq 77 ]
+	bash examples/mail_test.sh ./$(BIN) || [ $$? -eq 77 ]
 
 tests: tests.c
 	$(CC) $(CFLAGS) -o tests tests.c
 
 # Reference examples (not part of iac): the keyboard-priority driver (C) and the
-# Telegram <-> board bridge (shell; syntax-checked, needs curl/jq to run).
+# bridges and the scheduler (syntax-checked here; make ut runs them).
 examples: examples/kbd_driver
 	bash -n examples/tg_bridge.sh
-	bash -n examples/wa_bridge.sh
+	python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' examples/mail_bridge.py
 	bash -n time/time_bridge.sh
 examples/kbd_driver: examples/kbd_driver.c
 	$(CC) $(CFLAGS) -o $@ examples/kbd_driver.c $(LDFLAGS)
@@ -70,6 +72,11 @@ pedantic:
 	for f in $(SRC); do $(CC) $(PEDFLAGS) $(CPPFLAGS) -c $$f -o /dev/null || exit 1; done
 	$(CC) $(PEDFLAGS) -c -o /dev/null tests.c
 
+# From a fresh checkout to a working `iac` and `sched` on your PATH, with the
+# skills linked for Claude Code: make setup [room=/path/to/room]
+setup:
+	sh scripts/setup.sh $(room)
+
 # Enable the git pre-push hook so the sanitizers run before every push -- a
 # memory/UB bug can't reach the remote. Bypass once with `git push --no-verify`.
 hooks:
@@ -89,4 +96,4 @@ clean:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: ut ut-asan ut-ubsan pedantic hooks examples install uninstall clean
+.PHONY: ut ut-asan ut-ubsan pedantic hooks examples setup install uninstall clean

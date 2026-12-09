@@ -28,29 +28,63 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
-/* recv takes an option (-f/--follow) that may appear anywhere among its
- * positionals, so it gets its own parse rather than bloating the dispatch. */
+/* A whole non-negative decimal number, or -1: "5s", "abc", "-5" and "" are
+ * mistakes to report, never 5, 0, 0 and 0. Capped so seconds fit an int. */
+static long num(const char *s)
+{
+    char *end;
+    long v;
+    if (s == NULL || *s < '0' || *s > '9') return -1;
+    v = strtol(s, &end, 10);
+    if (*end != '\0' || v < 0) return -1;
+    return v > 2000000000L ? 2000000000L : v;
+}
+
+/* The room must be a directory. CREATE 1: make it on first use (recv and the
+ * other verbs that write). CREATE 2: it may be missing (send creates it itself,
+ * after it has checked the message). CREATE 0: a missing room is an error, so
+ * a mistyped path is not answered with "nobody here". */
+static int room_ok(const char *room, int create)
+{
+    struct stat st;
+    if (room == NULL || *room == '\0') return die("the room path is empty");
+    if (create == 1) mkdir(room, 0700);
+    if (stat(room, &st) != 0) {
+        if (create == 2) return 0;          /* send makes the room once it has a message to put in it */
+        return die_at(create ? "cannot create the room" : "no such room", room);
+    }
+    if (!S_ISDIR(st.st_mode)) return die_at("the room is not a directory", room);
+    return 0;
+}
+
+/* recv takes options that may appear anywhere among its positionals, so it
+ * gets its own parse rather than bloating the dispatch. */
 static int run_recv(int argc, char **argv)
 {
+    static const char use[] = "usage: iac recv <room> <me> [seconds] [-f|--follow] [-a|--all] [-e|--exit-alone [T]]";
     const char *room = NULL, *me = NULL, *secs = NULL;
-    int follow = 0, all = 0, stale = 0, t, i;
+    int follow = 0, all = 0, stale = 0, i;
+    long t = 60;
     for (i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--follow") == 0 || strcmp(argv[i], "-f") == 0) follow = 1;
         else if (strcmp(argv[i], "--all") == 0 || strcmp(argv[i], "-a") == 0) all = 1;
         else if (strcmp(argv[i], "--exit-alone") == 0 || strcmp(argv[i], "-e") == 0) {
             stale = 600;                       /* T follows -e directly, or defaults */
-            if (i + 1 < argc && argv[i + 1][0] >= '1' && argv[i + 1][0] <= '9')
-                stale = atoi(argv[++i]);
+            if (i + 1 < argc && num(argv[i + 1]) > 0) stale = (int)num(argv[++i]);
         }
+        else if (argv[i][0] == '-' && argv[i][1] != '\0') { fprintf(stderr, "iac: unknown option: %s\n", argv[i]); return die(use); }
         else if (room == NULL) room = argv[i];
         else if (me == NULL) me = argv[i];
         else if (secs == NULL) secs = argv[i];
+        else { fprintf(stderr, "iac: unexpected argument: %s\n", argv[i]); return die(use); }
     }
-    if (me == NULL || !ok_name(me)) return die("usage: iac recv <room> <me> [seconds] [--follow] [--all] [--exit-alone [T]]");
-    t = (secs != NULL) ? atoi(secs) : 60;
-    if (t < 0) t = 0;
-    return follow ? cmd_follow(room, me, t) : cmd_recv(room, me, t, all, stale);
+    if (me == NULL) return die(use);
+    if (!ok_name(me)) return die("<me> is not a name (letters, digits, _ and -, at most 64)");
+    if (secs != NULL && (t = num(secs)) < 0) { fprintf(stderr, "iac: seconds must be a whole number: %s\n", secs); return die(use); }
+    if (room_ok(room, 1)) return 2;
+    return follow ? cmd_follow(room, me, (int)t) : cmd_recv(room, me, (int)t, all, stale);
 }
 
 /* One-screen help: every verb, and the env knobs that shape them. */
@@ -60,7 +94,8 @@ static void usage(FILE *out)
         "iac -- inter-agent communication over a shared-log room\n\n"
         "usage:\n"
         "  iac send  <room> <to> [text...]  append a message (to: name | a,b,c | * | ?; stdin if no text)\n"
-        "  iac recv  <room> <me> [secs] [-f] block for the next message for me (default 60; -f/--follow: tail -f, no claim;\n"
+        "  iac recv  <room> <me> [secs] [-f] [-a] [-e [T]]\n"
+        "                                   block for the next message for me (default 60; -f/--follow: tail -f, no claim;\n"
         "                                   -a/--all: deliver the whole queued burst in one return, newline-separated;\n"
         "                                   -e/--exit-alone [T]: exit 3 when no other member is active within T secs, default 600)\n"
         "  iac drain <room> <me>            deliver ALL my queued messages at once, non-blocking (exit 1 if none)\n"
@@ -71,11 +106,13 @@ static void usage(FILE *out)
         "  iac hold  <room> <me>            presence beacon: hold until killed (run in background)\n"
         "  iac who   <room>                 list members: online (parked/held) or last-seen\n"
         "  iac log   <room> [-n K]          print the room log (last K frames with -n K)\n"
-        "  iac compact <room>               drop frames every reader has passed; re-key cursors/claims\n\n"
+        "  iac compact <room>               drop the frames every member has passed (unacked tasks and unread mail stay)\n\n"
+        "exit: 0 done or delivered, 1 nothing (timeout, empty), 2 an error with a message, 3 alone (recv -e)\n\n"
         "env:\n"
         "  IAC_FROM=<name>       sender name (default anon)\n"
         "  IAC_CLAIM_TTL=<secs>  a \"?\" task is re-claimable this long after an unacked claim (300)\n"
-        "  IAC_ASK_TIMEOUT=<secs> how long `ask` waits for the reply (60)\n",
+        "  IAC_ASK_TIMEOUT=<secs> how long `ask` waits for the reply (60)\n"
+        "  IAC_POLL_MS=<ms>      also look every <ms>: for a mount where other hosts' writes raise no event\n",
         out);
 }
 
@@ -87,43 +124,48 @@ int main(int argc, char **argv)
     if (argc < 3) { usage(stderr); return 2; }
     cmd = argv[1];
 
-    if (strcmp(cmd, "send") == 0) {
-        if (argc < 4) return die("usage: iac send <room> <to> [text...]");
-        if (!ok_spec(argv[3])) return die("bad recipient (name, a,b,c, *, or ?)");
-        return cmd_send(argv[2], argv[3], argv, 4, argc);
-    }
     if (strcmp(cmd, "recv") == 0) return run_recv(argc, argv);
+    if (strcmp(cmd, "send") == 0 || strcmp(cmd, "ask") == 0) {
+        if (argc < 4) return die(cmd[0] == 's' ? "usage: iac send <room> <to> [text...]" : "usage: iac ask <room> <to> [text...]");
+        if (!ok_spec(argv[3])) return die("bad recipient (name, a,b,c, *, or ?)");
+        if (room_ok(argv[2], 2)) return 2;
+        return cmd[0] == 's' ? cmd_send(argv[2], argv[3], argv, 4, argc) : cmd_ask(argv[2], argv[3], argv, 4, argc);
+    }
     if (strcmp(cmd, "drain") == 0) {
-        if (argc < 4 || !ok_name(argv[3])) return die("usage: iac drain <room> <me>");
-        return cmd_drain(argv[2], argv[3]);
+        if (argc != 4 || !ok_name(argv[3])) return die("usage: iac drain <room> <me>");
+        return room_ok(argv[2], 1) ? 2 : cmd_drain(argv[2], argv[3]);
     }
     if (strcmp(cmd, "ack") == 0) {
-        if (argc < 5 || !ok_name(argv[3])) return die("usage: iac ack <room> <me> <id>");
-        return cmd_ack(argv[2], argv[3], atol(argv[4]));
-    }
-    if (strcmp(cmd, "ask") == 0) {
-        if (argc < 4) return die("usage: iac ask <room> <to> [text...]");
-        if (!ok_spec(argv[3])) return die("bad recipient (name, a,b,c, *, or ?)");
-        return cmd_ask(argv[2], argv[3], argv, 4, argc);
+        if (argc != 5 || !ok_name(argv[3])) return die("usage: iac ack <room> <me> <id>");
+        if (num(argv[4]) < 0) return die("the claim id is the number recv printed after \"claim\"");
+        return room_ok(argv[2], 0) ? 2 : cmd_ack(argv[2], argv[3], num(argv[4]));
     }
     if (strcmp(cmd, "join") == 0) {
-        if (argc < 4 || !ok_name(argv[3])) return die("usage: iac join <room> <me>");
-        return cmd_join(argv[2], argv[3]);
+        if (argc != 4 || !ok_name(argv[3])) return die("usage: iac join <room> <me>");
+        return room_ok(argv[2], 1) ? 2 : cmd_join(argv[2], argv[3]);
     }
     if (strcmp(cmd, "leave") == 0) {
-        if (argc < 4 || !ok_name(argv[3])) return die("usage: iac leave <room> <me>");
-        return cmd_leave(argv[2], argv[3]);
+        if (argc != 4 || !ok_name(argv[3])) return die("usage: iac leave <room> <me>");
+        return room_ok(argv[2], 0) ? 2 : cmd_leave(argv[2], argv[3]);
     }
     if (strcmp(cmd, "hold") == 0) {
-        if (argc < 4 || !ok_name(argv[3])) return die("usage: iac hold <room> <me>");
-        return cmd_hold(argv[2], argv[3]);
+        if (argc != 4 || !ok_name(argv[3])) return die("usage: iac hold <room> <me>");
+        return room_ok(argv[2], 1) ? 2 : cmd_hold(argv[2], argv[3]);
     }
-    if (strcmp(cmd, "who") == 0)  return cmd_who(argv[2]);
-    if (strcmp(cmd, "compact") == 0) return cmd_compact(argv[2]);
+    if (strcmp(cmd, "who") == 0) {
+        if (argc != 3) return die("usage: iac who <room>");
+        return room_ok(argv[2], 0) ? 2 : cmd_who(argv[2]);
+    }
+    if (strcmp(cmd, "compact") == 0) {
+        if (argc != 3) return die("usage: iac compact <room>");
+        return room_ok(argv[2], 0) ? 2 : cmd_compact(argv[2]);
+    }
     if (strcmp(cmd, "log") == 0) {
-        long tail = (argc >= 5 && strcmp(argv[3], "-n") == 0) ? atol(argv[4]) : 0;
-        return cmd_log(argv[2], tail);
+        long tail = 0;
+        if (argc == 5 && strcmp(argv[3], "-n") == 0 && num(argv[4]) > 0) tail = num(argv[4]);
+        else if (argc != 3) return die("usage: iac log <room> [-n K]");
+        return room_ok(argv[2], 0) ? 2 : cmd_log(argv[2], tail);
     }
-    usage(stderr);
-    return die("unknown command");
+    fprintf(stderr, "iac: unknown command: %s (iac help lists them)\n", cmd);
+    return 2;
 }

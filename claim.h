@@ -6,7 +6,8 @@
 #define IAC_CLAIM_H
 
 int claim_fresh(const char *room, long id, const char *me);    /* win a fresh "?" at offset ID; 0 if a peer has it */
-int recover_orphan(const char *room, const char *me);          /* steal+redeliver one expired claim; 1 if recovered */
+int recover_orphan(const char *room, const char *me, long *wait);   /* steal+redeliver one expired claim (1 if so); *wait: seconds until the next may expire, -1 if none */
 int cmd_ack(const char *room, const char *me, long id);        /* mark a claimed "?" done */
+int claim_done(const char *room, long id);                     /* has the "?" at offset ID been acked? */
 
 #endif /* IAC_CLAIM_H */

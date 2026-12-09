@@ -6,11 +6,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <unistd.h>              /* mkdtemp: <unistd.h> on macOS/BSD (glibc also exposes it via <stdlib.h>) */
 
 static int fails = 0;
 #define CHECK(c, m) do { if (c) printf("  ok   %s\n", m); \
     else { printf("  FAIL %s\n", m); fails++; } } while (0)
+
+static char g_out[8192];
+/* Run a shell command, printf-style; return what it wrote to stdout. */
+static const char *sh(const char *fmt, ...)
+{
+    char cmd[8192];
+    va_list ap;
+    size_t r = 0;
+    FILE *p;
+    va_start(ap, fmt); vsnprintf(cmd, sizeof cmd, fmt, ap); va_end(ap);
+    p = popen(cmd, "r");
+    if (p != NULL) { r = fread(g_out, 1, sizeof g_out - 1, p); pclose(p); }
+    g_out[r] = '\0';
+    return g_out;
+}
+#define IS(want, got, m) CHECK(strcmp(got, want) == 0, m)
+#define HAS(want, got, m) CHECK(strstr(got, want) != NULL, m)
 
 static const char *slurp(const char *path, char *buf, size_t n)
 {
@@ -317,12 +335,12 @@ int main(void)
         snprintf(cmd, sizeof cmd, "./iac recv %s %s 1 >/dev/null 2>&1; printf %%d $? >%s/r", room, n65, base); if (system(cmd)) {}
         CHECK(strcmp(slurp(path, out, sizeof out), "2") == 0, "name cap: a 65-char me is rejected (exit 2)");
 
-        /* 24. IAC_FROM: an over-long sender name falls back to "anon"; a 64-char
-         *     sender is kept verbatim in the frame header. */
+        /* 24. IAC_FROM: an over-long sender name is refused and nothing is logged;
+         *     a 64-char sender is kept verbatim in the frame header. */
         snprintf(room, sizeof room, "%s/r_fromname", base);
-        snprintf(cmd, sizeof cmd, "IAC_FROM=%s ./iac send %s dest -- hi; ./iac log %s >%s/o 2>/dev/null", n65, room, room, base); if (system(cmd)) {}
+        snprintf(cmd, sizeof cmd, "IAC_FROM=%s ./iac send %s dest -- hi 2>/dev/null; printf %%d $? >%s/o; ls %s/log >>%s/o 2>/dev/null", n65, room, base, room, base); if (system(cmd)) {}
         snprintf(path, sizeof path, "%s/o", base); slurp(path, out, sizeof out);
-        CHECK(strncmp(out, "anon|", 5) == 0, "name cap: a 65-char IAC_FROM falls back to sender anon");
+        CHECK(strcmp(out, "2") == 0, "name cap: a 65-char IAC_FROM is refused (exit 2) and nothing is logged");
         snprintf(room, sizeof room, "%s/r_fromok", base);
         snprintf(cmd, sizeof cmd, "IAC_FROM=%s ./iac send %s dest -- hi; ./iac log %s >%s/o 2>/dev/null", n64, room, room, base); if (system(cmd)) {}
         slurp(path, out, sizeof out);
@@ -367,6 +385,307 @@ int main(void)
     snprintf(cmd, sizeof cmd, "./iac join %s A >/dev/null 2>&1", room); if (system(cmd)) {}
     snprintf(cmd, sizeof cmd, "./iac recv %s A 3 -e 1 >/dev/null 2>&1; printf %%d $? >%s/r", room, base); if (system(cmd)) {}
     CHECK(strcmp(slurp(path, out, sizeof out), "1") == 0, "recv -e: a room with no other member times out normally");
+
+    /* ---- the log survives a killed writer, damage, and compaction ---- */
+
+    /* 28. a sender killed mid-append leaves half a frame (here: a real frame cut short, the end record still at the
+     *     frame before it); the next sender cuts it off, and both whole messages arrive */
+    snprintf(room, sizeof room, "%s/r28", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; cp $R/log.end $R/e; IAC_FROM=A ./iac send $R B -- half-a-body-that-was-never-finished;"
+       " s=$(wc -c <$R/log); truncate -s $((s - 9)) $R/log; cp $R/e $R/log.end; rm $R/e", room);
+    HAS("unfinished frame", sh("R=%s; IAC_FROM=A ./iac send $R B -- two 2>&1", room), "torn tail: the next sender reports and removes it");
+    IS("one|two|1", sh("R=%s; ./iac recv $R B 1 2>/dev/null; printf '|'; ./iac recv $R B 1 2>/dev/null; printf '|'; ./iac recv $R B 0 >/dev/null 2>&1; printf %%d $?", room),
+       "torn tail: the messages around it are delivered, and nothing else");
+    IS("0\n", sh("grep -c 'half-a-body' %s/log", room), "torn tail: the half frame is gone from the log");
+    /* 28b. killed while still writing the header: the same */
+    snprintf(room, sizeof room, "%s/r28b", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; printf 'A|B|17967' >>$R/log; IAC_FROM=A ./iac send $R B -- two 2>/dev/null", room);
+    IS("one\ntwo\n", sh("./iac drain %s B 2>%s/e", room, base), "torn header: cut, both messages delivered");
+    IS("0\n", sh("grep -c damaged %s/e", base), "torn header: no reader saw damage");
+
+    /* 29. the same with the end record lost: the sender finds the boundary by reading the frames */
+    snprintf(room, sizeof room, "%s/r29", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; rm $R/log.end; printf 'A|B|1|100\\nhalf' >>$R/log; IAC_FROM=A ./iac send $R B -- two 2>/dev/null", room);
+    IS("one\ntwo\n", sh("./iac drain %s B 2>/dev/null", room), "torn tail, no end record: repaired from the frames themselves");
+    IS("51\n", sh("wc -c <%s/log.end | tr -d ' '", room), "the end record is written again");
+
+    /* 30. a sender killed after its append but before recording it: that frame is whole and must stay */
+    snprintf(room, sizeof room, "%s/r30", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; cp $R/log.end $R/e; IAC_FROM=A ./iac send $R B -- two; cp $R/e $R/log.end; IAC_FROM=A ./iac send $R B -- three 2>/dev/null", room);
+    IS("one\ntwo\nthree\n", sh("./iac drain %s B 2>/dev/null", room), "unrecorded whole frame: kept, not cut");
+
+    /* 31. bytes damaged in the middle: the reader skips to the next whole frame, says so, and goes on */
+    snprintf(room, sizeof room, "%s/r31", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; o=$(wc -c <$R/log); IAC_FROM=A ./iac send $R B -- two; IAC_FROM=A ./iac send $R B -- three;"
+       " printf '####' | dd of=$R/log bs=1 seek=$o conv=notrunc 2>/dev/null", room);
+    IS("one\nthree\n", sh("./iac drain %s B 2>%s/e", room, base), "damaged header: the frames before and after are delivered");
+    HAS("damaged", sh("cat %s/e", base), "damaged header: the skip is reported on stderr");
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- four", room);
+    IS("four", sh("./iac recv %s B 1 2>/dev/null", room), "damaged header: the room keeps working afterwards");
+
+    /* 32. a damaged length that runs a frame into its neighbour: that frame is skipped, not delivered as garbage */
+    snprintf(room, sizeof room, "%s/r32", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; IAC_FROM=A ./iac send $R B -- twotwo7; IAC_FROM=A ./iac send $R B -- three; sed -i.bak 's/|7|/|9|/' $R/log; rm -f $R/log.bak", room);
+    IS("one\nthree\n", sh("./iac drain %s B 2>/dev/null", room), "damaged length: only the damaged frame is lost");
+
+    /* 33. compact: the new log names its base, cursors and later messages keep working */
+    snprintf(room, sizeof room, "%s/r33", base);
+    sh("R=%s; for m in one two three; do IAC_FROM=x ./iac send $R a -- $m; done; ./iac recv $R a 1 >/dev/null 2>&1; ./iac recv $R a 1 >/dev/null 2>&1", room);
+    sh("R=%s; cp $R/a.cur %s/c0; ./iac compact $R >/dev/null", room, base);
+    HAS("#base ", sh("head -c 6 %s/log", room), "compact: the compacted log starts with its base line");
+    IS("", sh("cmp %s/a.cur %s/c0 2>&1", room, base), "compact: a cursor is not rewritten");
+    IS("three", sh("./iac recv %s a 1 2>/dev/null", room), "compact: the unread frame is still next");
+    sh("R=%s; IAC_FROM=x ./iac send $R a -- four", room);
+    IS("four", sh("./iac recv %s a 1 2>/dev/null", room), "compact: a send after it lands in the new log and is received");
+    IS("1\n", sh("./iac log %s -n 1 | grep -c four", room), "compact: log -n counts frames in a compacted log");
+
+    /* 34. compact keeps mail for a name that has never read, and delivers it later */
+    snprintf(room, sizeof room, "%s/r34", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- for-bob; IAC_FROM=x ./iac send $R alice -- for-alice; ./iac recv $R alice 1 >/dev/null 2>&1", room);
+    HAS("never read", sh("./iac compact %s", room), "compact: says what it kept and why");
+    IS("for-bob", sh("./iac recv %s bob 1 2>/dev/null", room), "compact: unread mail for a new name survives");
+
+    /* 35. compact keeps a claimed, unacked "?" task; past its TTL another worker still gets it */
+    snprintf(room, sizeof room, "%s/r35", base);
+    sh("R=%s; IAC_FROM=hub ./iac send $R '?' -- jobA; IAC_CLAIM_TTL=1 ./iac recv $R w1 1 >/dev/null 2>&1; ./iac recv $R hub 0 >/dev/null 2>&1; ./iac compact $R >/dev/null; sleep 2", room);
+    IS("jobA", sh("IAC_CLAIM_TTL=1 ./iac recv %s w2 2 2>/dev/null", room), "compact: an unacked task survives and is re-claimed");
+
+    /* 36. an acked task is dropped by compact, and a claim id is the same number before and after */
+    snprintf(room, sizeof room, "%s/r36", base);
+    sh("R=%s; IAC_FROM=hub ./iac send $R w1 -- pad; ./iac recv $R w1 1 >/dev/null 2>&1; IAC_FROM=hub ./iac send $R '?' -- jobB;"
+       " ./iac recv $R w1 1 2>%s/e >/dev/null; ./iac recv $R hub 0 >/dev/null 2>&1; ./iac compact $R >/dev/null", room, base);
+    IS("0", sh("id=$(sed -n 's/.*claim //p' %s/e); ./iac ack %s w1 $id; printf %%d $?", base, room), "compact: a claim id from before it still acks after it");
+
+    /* 37. a reader parked across a compaction still gets the next message */
+    snprintf(room, sizeof room, "%s/r37", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- old; ./iac recv $R bob 1 >/dev/null 2>&1; (./iac recv $R bob 6 >%s/o 2>/dev/null &);"
+       " sleep 0.5; ./iac compact $R >/dev/null; IAC_FROM=x ./iac send $R bob -- URGENT; sleep 0.5", room, base);
+    IS("URGENT", sh("cat %s/o", base), "compact under a parked recv: the next message wakes it");
+
+    /* 38. a compaction killed before its rename leaves log.new behind: the log is whole and the next compaction works */
+    snprintf(room, sizeof room, "%s/r38", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R a -- one; IAC_FROM=x ./iac send $R a -- two; ./iac recv $R a 1 >/dev/null 2>&1; printf 'junk' >$R/log.new", room);
+    HAS("dropped", sh("./iac compact %s", room), "leftover log.new: compaction still runs");
+    IS("two", sh("./iac recv %s a 1 2>/dev/null", room), "leftover log.new: no message lost");
+
+    /* 39. senders racing compactions: every message arrives (none appended to a replaced file) */
+    snprintf(room, sizeof room, "%s/r39", base);
+    sh("R=%s; for i in 1 2 3 4 5; do IAC_FROM=x ./iac send $R r -- pre$i; done; ./iac drain $R r >/dev/null 2>&1;"
+       " for i in $(seq 40); do IAC_FROM=x ./iac send $R r -- m$i & done;"
+       " for i in 1 2 3 4 5 6; do ./iac compact $R >/dev/null 2>&1; ./iac drain $R r >>%s/o39 2>/dev/null; done; wait; ./iac drain $R r >>%s/o39 2>/dev/null", room, base, base);
+    IS("40\n", sh("sort -u %s/o39 | grep -c '^m'", base), "send against compact: all 40 messages delivered once");
+
+    /* 40. a damaged base line: the end record still places the frames */
+    snprintf(room, sizeof room, "%s/r40", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R a -- one; IAC_FROM=x ./iac send $R a -- two; ./iac recv $R a 1 >/dev/null 2>&1; ./iac compact $R >/dev/null;"
+       " sed -i.bak '1s/^#base/#bqse/' $R/log; rm -f $R/log.bak", room);
+    IS("two", sh("./iac recv %s a 1 2>/dev/null", room), "damaged base line: reading goes on from the end record");
+
+    /* 41. a log replaced by a shorter one: a cursor past its end starts over, and says so */
+    snprintf(room, sizeof room, "%s/r41", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R a -- fresh; echo 99999 >$R/a.cur", room);
+    IS("fresh", sh("./iac recv %s a 1 2>%s/e", room, base), "cursor past the end: the log is read from its start");
+    HAS("replaced", sh("cat %s/e", base), "cursor past the end: reported");
+
+    /* ---- the wait ---- */
+
+    /* 42. the timeout is wall-clock time, whatever traffic for others passes by */
+    snprintf(room, sizeof room, "%s/r42", base);
+    IS("1 ok\n", sh("R=%s; (for i in $(seq 60); do IAC_FROM=x ./iac send $R other -- n; done &); s=$(date +%%s);"
+                  " ./iac recv $R bob 3 >/dev/null 2>&1; rc=$?; e=$(date +%%s); wait; [ $((e - s)) -ge 3 ] && echo \"$rc ok\" || echo \"$rc after $((e - s))s\"", room),
+       "timeout: 3 s means 3 s under traffic addressed to others");
+
+    /* 43. a parked recv sleeps in the kernel: in two idle seconds it is scheduled a handful of times, not twenty (Linux /proc) */
+    snprintf(room, sizeof room, "%s/r43", base);
+    IS("asleep\n", sh("R=%s; ./iac recv $R bob 5 >/dev/null 2>&1 & p=$!; sleep 2;"
+                    " n=$(awk '/^voluntary_ctxt_switches/{print $2}' /proc/$p/status 2>/dev/null); kill $p 2>/dev/null;"
+                    " [ -z \"$n\" ] || [ \"$n\" -lt 8 ] && echo asleep || echo \"woke $n times\"", room),
+       "wait: a parked recv does not tick");
+
+    /* 44. the first message into a room that has no log yet still wakes a parked recv at once */
+    snprintf(room, sizeof room, "%s/r44", base);
+    IS("first", sh("R=%s; (./iac recv $R bob 5 >%s/o 2>/dev/null &); sleep 0.3; IAC_FROM=x ./iac send $R bob -- first; sleep 0.3; cat %s/o", room, base, base),
+       "wait: the log's creation is an event too");
+
+    /* ---- mistakes are refused, not guessed at ---- */
+
+    /* 45. an IAC_FROM that is not a name is an error, not "anon" */
+    snprintf(room, sizeof room, "%s/r45", base);
+    IS("2", sh("IAC_FROM='has space' ./iac send %s bob -- hi 2>/dev/null; printf %%d $?", room), "send: a bad IAC_FROM is refused");
+    /* 46. an empty message is refused before the room is created (the forgotten-room slip: iac send bob hello) */
+    IS("2 no\n", sh("cd %s && %s/iac send bob hello </dev/null 2>/dev/null; printf '%%d ' $?; [ -d bob ] && echo yes || echo no", base, getcwd(path, sizeof path)),
+       "send: an empty message is refused and no room appears");
+    /* 47. recv: seconds must be a number, options must exist, arguments must not be left over */
+    IS("2 2 2 2", sh("R=%s; ./iac recv $R bob 5s 2>/dev/null; printf '%%d ' $?; ./iac recv $R bob -5 2>/dev/null; printf '%%d ' $?;"
+                     " ./iac recv $R bob 0 --bogus 2>/dev/null; printf '%%d ' $?; ./iac recv $R bob 0 extra 2>/dev/null; printf %%d $?", room),
+       "recv: bad seconds, unknown option, extra argument are all exit 2");
+    /* 48. a room that is a file, or a room that does not exist for a read-only verb, is exit 2 and not a timeout */
+    IS("2 2 2", sh("touch %s/afile; ./iac recv %s/afile bob 0 2>/dev/null; printf '%%d ' $?; ./iac who %s/nowhere 2>/dev/null; printf '%%d ' $?; ./iac join '' x 2>/dev/null; printf %%d $?", base, base, base),
+       "room: a file, a missing room and an empty path are errors");
+    /* 49. ack takes only a real claim id held by the caller */
+    snprintf(room, sizeof room, "%s/r49", base);
+    sh("R=%s; IAC_FROM=hub ./iac send $R '?' -- job; ./iac recv $R w1 1 2>%s/e >/dev/null", room, base);
+    IS("2 2 2 0", sh("R=%s; id=$(sed -n 's/.*claim //p' %s/e); ./iac ack $R w1 oops 2>/dev/null; printf '%%d ' $?; ./iac ack $R w1 777 2>/dev/null; printf '%%d ' $?;"
+                     " ./iac ack $R w2 $id 2>/dev/null; printf '%%d ' $?; ./iac ack $R w1 $id; printf %%d $?", room, base),
+       "ack: a non-number, an unknown id and another member's claim are refused; the holder's ack works");
+    IS("1\n", sh("ls %s/claims | wc -l | tr -d ' '", room), "ack: a refused ack plants no claim file");
+    /* 50. an unknown command is named */
+    HAS("unknown command: frob", sh("./iac frob x 2>&1"), "unknown command: the message names it");
+
+    /* ---- output and cursor failures are loud, and lose nothing ---- */
+
+    /* 51. stdout that cannot be written: exit 2, and the message is still unread */
+    snprintf(room, sizeof room, "%s/r51", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- keepme", room);
+    if (access("/dev/full", W_OK) == 0) {
+        IS("2", sh("./iac recv %s bob 0 >/dev/full 2>/dev/null; printf %%d $?", room), "stdout full: recv exits 2");
+        IS("keepme", sh("./iac recv %s bob 0 2>/dev/null", room), "stdout full: the message was not consumed");
+    }
+    /* 52. a cursor that cannot be written: exit 2 instead of redelivering in silence */
+    snprintf(room, sizeof room, "%s/r52", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- once; ./iac join $R carol", room);
+    if (getuid() != 0)
+        IS("2", sh("R=%s; chmod 500 $R; ./iac recv $R bob 0 >/dev/null 2>&1; printf %%d $?; chmod 700 $R", room), "cursor unwritable: recv exits 2");
+    /* 53. drain with stderr and stdout merged keeps each sender line beside its body */
+    snprintf(room, sizeof room, "%s/r53", base);
+    sh("R=%s; IAC_FROM=a ./iac send $R bob -- one; IAC_FROM=c ./iac send $R bob -- two", room);
+    IS("one\n", sh("./iac drain %s bob 2>&1 | sed -n 2p", room), "drain: output is flushed per message");
+
+    /* ---- ask ---- */
+
+    /* 54. a first-time asker is not handed the room's old messages as its reply */
+    snprintf(room, sizeof room, "%s/r54", base);
+    sh("R=%s; IAC_FROM=a ./iac send $R '*' -- old-news", room);
+    IS("1", sh("IAC_ASK_TIMEOUT=1 IAC_FROM=newbie ./iac ask %s nobody -- q 2>/dev/null; printf %%d $?", room), "ask: no backlog as the reply for a new asker");
+    /* 55. ask "?": the asker never gets its own question back when the worker's claim expires */
+    snprintf(room, sizeof room, "%s/r55", base);
+    IS("1", sh("R=%s; (sleep 0.3; IAC_CLAIM_TTL=1 ./iac recv $R w 2 >/dev/null 2>&1) & IAC_CLAIM_TTL=1 IAC_ASK_TIMEOUT=4 IAC_FROM=asker ./iac ask $R '?' -- do-it 2>/dev/null; printf %%d $?; wait", room),
+       "ask ?: the asker's own task is not re-delivered to it");
+
+    /* ---- frames carry a sum bound to their offset ---- */
+
+    /* 56. a killed sender whose body is full of frame-looking lines: the next sender cuts the whole torn frame, and none of those lines is delivered */
+    snprintf(room, sizeof room, "%s/r56", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; cp $R/log.end $R/e; for i in $(seq 4000); do printf 'x|*|1700000000|5\\nhello\\n'; done | IAC_FROM=A ./iac send $R B;"
+       " s=$(wc -c <$R/log); truncate -s $((s - 3000)) $R/log; cp $R/e $R/log.end; rm $R/e; IAC_FROM=A ./iac send $R B -- two 2>/dev/null", room);
+    IS("one\ntwo\n", sh("./iac drain %s B 2>/dev/null", room), "torn frame of frame-like text: cut whole, nothing in it delivered");
+    /* 57. the same body sent whole arrives byte for byte, and a later reader is not fooled by it either */
+    snprintf(room, sizeof room, "%s/r57", base);
+    sh("R=%s; for i in $(seq 50); do printf 'x|*|1700000000|5\\nhello\\n'; done >%s/q; IAC_FROM=A ./iac send $R B <%s/q; IAC_FROM=A ./iac send $R B -- after", room, base, base);
+    IS("", sh("./iac recv %s B 1 2>/dev/null | cmp - %s/q 2>&1", room, base), "frame-like body: round trip exact");
+    IS("after", sh("./iac recv %s B 1 2>/dev/null", room), "frame-like body: the next real frame follows");
+
+    /* 58. an end record with one damaged digit is no record: the last whole frame is not cut */
+    snprintf(room, sizeof room, "%s/r58", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- first; IAC_FROM=A ./iac send $R B -- SECOND-WHOLE; sed -i.bak 's/^\\(.\\{19\\}\\)./\\17/' $R/log.end; rm -f $R/log.end.bak; IAC_FROM=A ./iac send $R B -- third 2>%s/e", room, base);
+    IS("first\nSECOND-WHOLE\nthird\n", sh("./iac drain %s B 2>/dev/null", room), "damaged end record: no acknowledged frame is truncated");
+    IS("", sh("cat %s/e", base), "damaged end record: nothing was cut");
+
+    /* 59. a damaged length in a frame addressed to someone else is caught, reported, and costs only that frame */
+    snprintf(room, sizeof room, "%s/r59", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R carol -- hi; for i in 1 2 3; do IAC_FROM=A ./iac send $R bob -- m$i; done; sed -i.bak '1s/|2|/|9|/' $R/log; rm -f $R/log.bak", room);
+    IS("m1\nm2\nm3\n", sh("./iac drain %s bob 2>%s/e", room, base), "damaged length elsewhere: every later frame is delivered");
+    HAS("damaged", sh("cat %s/e", base), "damaged length elsewhere: reported");
+    /* 59b. bytes INSERTED into the log (an editor) move every later frame off the offset its sum names: those frames are
+     *      reported and skipped, never delivered wrong, and the room takes new messages */
+    snprintf(room, sizeof room, "%s/r59b", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R carol -- hi; IAC_FROM=A ./iac send $R bob -- shifted; sed -i.bak '1s/|2|/|92|/' $R/log; rm -f $R/log.bak", room);
+    IS("1", sh("./iac drain %s bob >/dev/null 2>%s/e; printf %%d $?", room, base), "inserted bytes: the moved frame is not delivered");
+    HAS("damaged", sh("cat %s/e", base), "inserted bytes: reported");
+    sh("R=%s; IAC_FROM=A ./iac send $R bob -- fresh 2>/dev/null", room);
+    IS("fresh", sh("./iac recv %s bob 1 2>/dev/null", room), "inserted bytes: a new message is delivered");
+    /* 60. a byte changed inside a body: the frame is withheld and reported, not delivered altered */
+    snprintf(room, sizeof room, "%s/r60", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R bob -- intact-one; IAC_FROM=A ./iac send $R bob -- payload-body; IAC_FROM=A ./iac send $R bob -- intact-two; sed -i.bak 's/payload-body/pZyload-body/' $R/log; rm -f $R/log.bak", room);
+    IS("intact-one\nintact-two\n", sh("./iac drain %s bob 2>%s/e", room, base), "damaged body: withheld, neighbours delivered");
+    HAS("damaged", sh("cat %s/e", base), "damaged body: reported");
+    /* 61. a changed sender name is caught the same way (the header is in the sum) */
+    snprintf(room, sizeof room, "%s/r61", base);
+    sh("R=%s; IAC_FROM=alice ./iac send $R bob -- real; IAC_FROM=alice ./iac send $R bob -- next; sed -i.bak '1s/^alice/mallo/' $R/log; rm -f $R/log.bak", room);
+    IS("next\n", sh("./iac drain %s bob 2>/dev/null", room), "forged sender: the frame is not delivered");
+
+    /* 62. a log written before frames had sums is read as before, and new frames join it */
+    snprintf(room, sizeof room, "%s/r62", base);
+    sh("R=%s; mkdir -p $R; printf 'old|bob|1700000000|3\\nabc\\nold|bob|1700000001|3\\ndef\\n' >$R/log; IAC_FROM=new ./iac send $R bob -- ghi", room);
+    IS("abc\ndef\nghi\n", sh("./iac drain %s bob 2>/dev/null", room), "old four-field frames: delivered, then the new one");
+
+    /* 63. the base line: a NUL in it, its first byte overwritten, and an absurd value all leave the room readable (log.end keeps a copy of the base) */
+    snprintf(room, sizeof room, "%s/r63", base);
+    sh("R=%s; for m in one two three; do IAC_FROM=x ./iac send $R a -- $m; done; ./iac recv $R a 1 >/dev/null 2>&1; ./iac compact $R >/dev/null; cp $R/log %s/l63", room, base);
+    IS("two", sh("R=%s; printf '\\0' | dd of=$R/log bs=1 seek=3 conv=notrunc 2>/dev/null; ./iac recv $R a 1 2>/dev/null", room), "base line with a NUL: the next frame is delivered");
+    IS("three", sh("R=%s; cp %s/l63 $R/log; printf '$' | dd of=$R/log bs=1 seek=0 conv=notrunc 2>/dev/null; ./iac recv $R a 1 2>/dev/null", room, base), "base line's first byte overwritten: still placed");
+    sh("R=%s; cp %s/l63 $R/log; sed -i.bak '1s/.*/#base 9223372036854775807 00000000/' $R/log; rm -f $R/log.bak; IAC_FROM=x ./iac send $R a -- four", room, base);
+    IS("four", sh("./iac recv %s a 1 2>/dev/null", room), "absurd base: refused, the room goes on");
+
+    /* 64. readers scanning while senders append: nothing is lost and nothing is called damaged */
+    snprintf(room, sizeof room, "%s/r64", base);
+    sh("R=%s; ./iac join $R r; for s in 1 2 3 4; do (for i in $(seq 150); do IAC_FROM=s$s ./iac send $R r -- s$s-$i; done) & done;"
+       " for k in $(seq 200); do ./iac drain $R r >>%s/o64 2>>%s/e64; done; wait; ./iac drain $R r >>%s/o64 2>>%s/e64", room, base, base, base, base);
+    IS("600\n", sh("sort -u %s/o64 | grep -c .", base), "read under append: all 600 messages, each once");
+    IS("0\n", sh("grep -c damaged %s/e64", base), "read under append: no frame mistaken for damage");
+
+    /* 65. join while a frame is half written starts after the whole frames, not in the middle of one */
+    snprintf(room, sizeof room, "%s/r65", base);
+    sh("R=%s; IAC_FROM=A ./iac send $R B -- one; printf 'A|B|1|100\\nhalf' >>$R/log; ./iac join $R late; IAC_FROM=A ./iac send $R late -- for-late 2>/dev/null", room);
+    IS("for-late", sh("./iac recv %s late 1 2>/dev/null", room), "join beside a torn tail: the next message is received");
+
+    /* 66. an expired claim on my own task does not make my recv tick: it sleeps until something can change */
+    snprintf(room, sizeof room, "%s/r66", base);
+    IS("asleep\n", sh("R=%s; IAC_FROM=boss ./iac send $R '?' -- t; IAC_CLAIM_TTL=1 ./iac recv $R wk 1 >/dev/null 2>&1; sleep 2;"
+                    " IAC_CLAIM_TTL=1 ./iac recv $R boss 5 >/dev/null 2>&1 & p=$!; sleep 2.5;"
+                    " n=$(awk '/^voluntary_ctxt_switches/{print $2}' /proc/$p/status 2>/dev/null); kill $p 2>/dev/null;"
+                    " [ -z \"$n\" ] || [ \"$n\" -lt 8 ] && echo asleep || echo \"woke $n times\"", room),
+       "wait: an unstealable expired claim costs no wakeups");
+
+    /* 67. a write limit of zero leaves the roster entry as it was */
+    snprintf(room, sizeof room, "%s/r67", base);
+    sh("R=%s; ./iac join $R bob; cp $R/roster/bob %s/ro; (ulimit -f 0; ./iac recv $R bob 0 >/dev/null 2>&1)", room, base);
+    IS("ok\n", sh("[ -s %s/roster/bob ] && echo ok || echo emptied", room), "full disk: the roster entry is not emptied");
+
+    /* 68. compact removes what a killed compaction left, even when it has nothing to drop */
+    snprintf(room, sizeof room, "%s/r68", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R a -- one; printf junk >$R/log.new; ./iac compact $R >/dev/null", room);
+    IS("gone\n", sh("[ -e %s/log.new ] && echo left || echo gone", room), "leftover log.new: removed by the next compact");
+
+    /* 69. a sender killed mid-append, then a compaction: the compaction cuts the half frame, so later messages are not appended behind it */
+    snprintf(room, sizeof room, "%s/r69", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- b1; IAC_FROM=x ./iac send $R carol -- c1; ./iac recv $R bob 1 >/dev/null 2>&1; ./iac recv $R carol 1 >/dev/null 2>&1;"
+       " cp $R/log.end $R/e; IAC_FROM=x ./iac send $R carol -- a-long-body-cut-short-by-a-kill; s=$(wc -c <$R/log); truncate -s $((s - 7)) $R/log; cp $R/e $R/log.end; rm $R/e;"
+       " ./iac compact $R >/dev/null 2>&1; IAC_FROM=x ./iac send $R bob -- three; IAC_FROM=x ./iac send $R bob -- four", room);
+    IS("three\nfour\n", sh("./iac drain %s bob 2>/dev/null", room), "kill, compact, send: nothing sent afterwards is lost");
+    /* 70. damage at the very end with no newline after it: the next message still starts on its own line and is delivered */
+    snprintf(room, sizeof room, "%s/r70", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- one; IAC_FROM=x ./iac send $R bob -- two; ./iac recv $R bob 1 >/dev/null 2>&1; s=$(wc -c <$R/log);"
+       " head -c 20 /dev/zero | dd of=$R/log bs=1 seek=$((s - 20)) conv=notrunc 2>/dev/null; IAC_FROM=x ./iac send $R bob -- three", room);
+    IS("three\n", sh("./iac drain %s bob 2>/dev/null", room), "junk tail without a newline: the next message is not swallowed by it");
+    /* 71. a summed frame whose closing newline is damaged is still whole (the sum covers the body), and so is the frame after it */
+    snprintf(room, sizeof room, "%s/r71", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- one; o=$(wc -c <$R/log); IAC_FROM=x ./iac send $R bob -- two; printf X | dd of=$R/log bs=1 seek=$((o - 1)) conv=notrunc 2>/dev/null", room);
+    IS("one\ntwo\n", sh("./iac drain %s bob 2>/dev/null", room), "damaged closing newline: neither frame is lost");
+    /* 72. every byte of a compacted log's base line, overwritten in turn (with X, a newline and a bar): the unread frame is always delivered */
+    snprintf(room, sizeof room, "%s/r72", base);
+    sh("R=%s; for m in one two; do IAC_FROM=x ./iac send $R a -- $m; done; ./iac recv $R a 1 >/dev/null 2>&1; ./iac compact $R >/dev/null; cp $R/log %s/l72; cp $R/a.cur %s/c72", room, base, base);
+    IS("0\n", sh("R=%s; n=$(head -1 %s/l72 | wc -c); bad=0; for i in $(seq 0 $((n - 1))); do for b in X '\\n' '|'; do cp %s/l72 $R/log; cp %s/c72 $R/a.cur;"
+                " printf \"$b\" | dd of=$R/log bs=1 seek=$i conv=notrunc 2>/dev/null; [ \"$(./iac recv $R a 0 2>/dev/null)\" = two ] || bad=$((bad + 1)); done; done; echo $bad", room, base, base, base),
+       "base line: no single overwritten byte loses the unread frame");
+    /* 73. a "?" task whose body is damaged is not claimed, and does not hold compaction back */
+    snprintf(room, sizeof room, "%s/r73", base);
+    sh("R=%s; IAC_FROM=hub ./iac send $R '?' -- taskbody; IAC_FROM=hub ./iac send $R wk -- note; sed -i.bak 's/taskbody/tXskbody/' $R/log; rm -f $R/log.bak; ./iac drain $R wk >/dev/null 2>&1; ./iac recv $R hub 0 >/dev/null 2>&1", room);
+    IS("0\n", sh("ls %s/claims 2>/dev/null | wc -l | tr -d ' '", room), "damaged task: not claimed");
+    HAS("dropped", sh("./iac compact %s", room), "damaged task: compaction is not pinned by it");
+    /* 74. a cursor file that fails its sum: the log is read from its start, and that is said */
+    snprintf(room, sizeof room, "%s/r74", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- one; IAC_FROM=x ./iac send $R bob -- two; ./iac recv $R bob 1 >/dev/null 2>&1; sed -i.bak 's/^./9/' $R/bob.cur; rm -f $R/bob.cur.bak", room);
+    IS("one\ntwo\n", sh("./iac drain %s bob 2>%s/e", room, base), "damaged cursor: nothing is missed");
+    HAS("cursor", sh("cat %s/e", base), "damaged cursor: reported");
+    /* 75. a cursor written before cursors had sums is read as it is */
+    snprintf(room, sizeof room, "%s/r75", base);
+    sh("R=%s; IAC_FROM=x ./iac send $R bob -- one; s=$(wc -c <$R/log); IAC_FROM=x ./iac send $R bob -- two; echo $s >$R/bob.cur", room);
+    IS("two\n", sh("./iac drain %s bob 2>/dev/null", room), "old plain cursor: honoured");
+    /* 76. in a room that only ever held old four-field frames, damage costs one frame, as it did before sums existed */
+    snprintf(room, sizeof room, "%s/r76", base);
+    sh("R=%s; mkdir -p $R; for i in 1 2 3 4; do printf 'old|bob|1700000000|2\\nm%%s\\n' $i; done >$R/log; printf '####' | dd of=$R/log bs=1 seek=0 conv=notrunc 2>/dev/null", room);
+    IS("m2\nm3\nm4\n", sh("./iac drain %s bob 2>/dev/null", room), "old room: damage in one frame leaves the rest");
 
     snprintf(cmd, sizeof cmd, "rm -rf %s", base); if (system(cmd)) {}
     printf("%s\n", fails ? "FAILED" : "all passed");

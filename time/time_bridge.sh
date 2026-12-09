@@ -18,14 +18,17 @@
 #
 # Verbs:
 #   add [options] <name> <when> <to> [message]   new task (message from stdin if omitted)
-#                 options: --check C  --offline C  --dir D  --mail A  --repeat no
+#                 options: --check C  --offline C  --dir D  --mail A  --tell NAME  --repeat no
 #   set <name> <field> [value]   change one field, keep the rest; fields: when to
-#                                message check offline dir mail repeat (no value clears)
+#                                message check offline dir mail tell repeat (no value clears)
 #   pause <name> | resume <name> stop and restart a task's schedule, keeping the task
 #   remove <name>                delete the task and its timer
 #   list                         tasks, schedules, last firing
 #   show <name>                  the task file and its recent firings
 #   status [name] [N]            the last N firings (default 20) and their results
+#   result <name>                print the task's latest result file
+#   prune [days]                 forget firings older than DAYS (default 30): their log
+#                                lines and the result files in the bridge's own store
 #   run <name>                   fire one task now
 #   install                      re-sync timers after editing task files by hand
 #   help
@@ -59,7 +62,12 @@
 # dir     a project directory. check and offline run inside it and results go
 #         to <dir>/time-results/ instead of the bridge's own store.
 # mail    an address that receives each result the bridge itself writes (offline
-#         output, failures), through $TIME_MAILER (default: mail).
+#         output, failures), through $TIME_MAILER (default: the mail bridge when
+#         ~/.config/iac/mail exists, else mail).
+# tell    a second board name that gets the outcome: the result of an offline
+#         command, and every failure. A live agent that takes the task is asked
+#         to report there too. With a phone bridge on the board this is how a
+#         result reaches your phone: --tell phone.
 # paused  "yes": written by `pause`. The task keeps its file and has no timer.
 #
 # Results. Every firing that posts gets a result file, and the message names it
@@ -89,10 +97,14 @@ CHECK_TIMEOUT=${TIME_CHECK_TIMEOUT:-60}         # seconds before a check counts 
 TIME_HOME=$(readlink -m "${IAC_TIME_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/iac-time}")
 LOG=$TIME_HOME/runs.log
 MAILER=${TIME_MAILER:-mail}                     # called as: $MAILER -s <subject> <address> < result
+if [ -z "${TIME_MAILER:-}" ] && [ -r "${MAIL_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/iac/mail}" ]; then
+    MAILER=$(dirname "$SELF")/../examples/mail_bridge.py    # the mail bridge is configured: send through it
+fi
 UNITS=${IAC_TIME_UNITS:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
 sc() { ${TIME_SYSTEMCTL:-systemctl --user} "$@"; }   # tests point both elsewhere
-VERBS="add set pause resume remove list show status run install help"
-FIELDS="when to check repeat offline dir mail paused"
+VERBS="add set pause resume remove list show status result prune run install help"
+CMD=${TIME_CMD:-time_bridge.sh}                 # the name shown in the short help; a wrapper sets its own
+FIELDS="when to check repeat offline dir mail tell paused"
 WHEN_HELP="Schedules: every 15m | every 2 hours | hourly | daily 08:00 | weekdays 8am |
 weekends 10:00 | every Friday 17:00 | Mon 09:00. Once: in 20m | today 17:00 |
 tomorrow 9am | at 2026-12-24 18:00."
@@ -109,7 +121,7 @@ valid_name() { is_name "$1" || die "task name must be letters, digits, _ or -, s
 # body. Returns 1 with the reason in LOAD_ERR; fields read so far stay set.
 load() {
     local file=$IAC_TASKS/$1.task line key val inhdr=1
-    when='' to='' check='' repeat='' offline='' dir='' mail='' paused='' body='' LOAD_ERR=''
+    when='' to='' check='' repeat='' offline='' dir='' mail='' tell='' paused='' body='' LOAD_ERR=''
     [ -f "$file" ] || { LOAD_ERR="no such task: $1"; return 1; }
     while IFS= read -r line || [ -n "$line" ]; do
         line=${line%$'\r'}
@@ -131,6 +143,7 @@ load() {
     [ -n "$when" ] || { LOAD_ERR="$file: missing 'when:'"; return 1; }
     [ -n "$to" ]   || { LOAD_ERR="$file: missing 'to:'"; return 1; }
     is_rcpt "$to"  || { LOAD_ERR="$file: 'to:' must be a board name, a,b,c, * or ?: $to"; return 1; }
+    [ -z "$tell" ] || is_rcpt "$tell" || { LOAD_ERR="$file: 'tell:' must be a board name, a,b,c or *: $tell"; return 1; }
     [ -n "${body//[[:space:]]/}" ] || { LOAD_ERR="$file: no message after the headers"; return 1; }
     [ "${#body}" -le "$BODY_MAX" ] || { LOAD_ERR="$file: message over $BODY_MAX bytes; put the text in a file and name it"; return 1; }
     schedule "$when" file || { LOAD_ERR="$file: $SCHED_ERR"; return 1; }
@@ -210,6 +223,10 @@ tell() {                                         # post to the task's recipient;
     post "$to" "$1" && return 0
     echo "time_bridge: $name: could not post to the board at $IAC_ROOM" >&2; POSTFAIL=1
 }
+report() {                                       # an outcome: to the recipient, and to `tell` if set
+    tell "$1"
+    [ -z "$tell" ] || [ "$tell" = "$to" ] || post "$tell" "$1" || POSTFAIL=1
+}
 clip() {                                         # long command output: head on the board, all of it in the file
     if [ "${#1}" -le "$CLIP" ]; then printf '%s' "$1"
     else printf '%s\n(cut at %s bytes; the whole output is in the result file)' "${1:0:CLIP}" "$CLIP"; fi
@@ -235,7 +252,8 @@ cmd_run() {
     local msg out rc resdir base n=1
     mkdir -p "$TIME_HOME/ticks"
     if ! load "$name"; then                      # a broken task says so on the board when it can
-        if [ -e "$IAC_TASKS/$name.task" ] && is_rcpt "$to"; then record failed; tell "[time:$name] FAILED: $LOAD_ERR"; fi
+        is_rcpt "$tell" || tell=''
+        if [ -e "$IAC_TASKS/$name.task" ] && is_rcpt "$to"; then record failed; report "[time:$name] FAILED: $LOAD_ERR"; fi
         die "$LOAD_ERR"
     fi
     # Wait a moment for the lock: `status` holds it for an instant to tell a
@@ -248,10 +266,10 @@ cmd_run() {
     resdir=$TIME_HOME/$name base=$(date +%Y%m%d-%H%M%S)
     if [ -n "$dir" ]; then
         case $dir in "~") dir=$HOME ;; "~/"*) dir=$HOME/${dir#"~/"} ;; esac
-        cd "$dir" 2>/dev/null || { record failed; tell "[time:$name] FAILED: no such dir: $dir"; exit 1; }
+        cd "$dir" 2>/dev/null || { record failed; report "[time:$name] FAILED: no such dir: $dir"; exit 1; }
         resdir=$PWD/time-results base=$name-$base
     fi
-    mkdir -p "$resdir" 2>/dev/null || { record failed; tell "[time:$name] FAILED: cannot write results in $resdir"; exit 1; }
+    mkdir -p "$resdir" 2>/dev/null || { record failed; report "[time:$name] FAILED: cannot write results in $resdir"; exit 1; }
     res=$resdir/$base.md                         # a second firing in the same second gets its own file
     while [ -e "$res" ] || grep -qF "	$res" "$LOG" 2>/dev/null; do n=$((n + 1)); res=$resdir/$base-$n.md; done
 
@@ -266,7 +284,7 @@ cmd_run() {
                [ -n "$out" ] && msg+=$'\n'$(clip "$out") ;;
             1) rm -f "$TIME_HOME/ticks/$name.true"; exit 0 ;;
             *) printf 'check exited %s\n%s\n' "$rc" "$out" >"$res"; record failed
-               tell "[time:$name] FAILED: check exited $rc${out:+$'\n'$(clip "$out")}"$'\n'"Result: $res"
+               report "[time:$name] FAILED: check exited $rc${out:+$'\n'$(clip "$out")}"$'\n'"Result: $res"
                mail_result "FAILED"; exit 1 ;;
         esac
     fi
@@ -277,15 +295,16 @@ cmd_run() {
         out=$(TIME_MSG=$msg TIME_TASK=$name TIME_RESULT=$res IAC_ROOM=$IAC_ROOM bash -c "$offline" 2>&1 9>&-) && rc=0 || rc=$?
         [ -s "$res" ] || printf '%s\n' "$out" >"$res"   # the command may have written it itself
         if [ "$rc" = 0 ]; then
-            tell "[time:$name] done while you were offline. Result: $res"$'\n'"$(clip "$out")"
+            report "[time:$name] done while you were offline. Result: $res"$'\n'"$(clip "$out")"
             if [ "$POSTFAIL" = 0 ]; then record done; else record failed; fi
             mail_result "done"
         else
             record failed
-            tell "[time:$name] FAILED: offline command exited $rc. Result: $res"$'\n'"$(clip "$out")"$'\n'"The task was: $body"
+            report "[time:$name] FAILED: offline command exited $rc. Result: $res"$'\n'"$(clip "$out")"$'\n'"The task was: $body"
             mail_result "FAILED"; POSTFAIL=1
         fi
     else
+        [ -z "$tell" ] || [ "$tell" = "$to" ] || msg+=$'\n'"When done, report to $tell: iac send $IAC_ROOM $tell \"[time:$name] <the outcome>\""
         tell "$msg"
         if [ "$POSTFAIL" = 0 ]; then record posted; else record failed; fi
     fi
@@ -396,11 +415,11 @@ linger_note() {
 }
 
 cmd_add() {
-    local usage="usage: add [--check C] [--offline C] [--dir D] [--mail A] [--repeat no] <name> <when> <to> [message]"
-    when='' to='' check='' repeat='' offline='' dir='' mail='' paused='' body=''
+    local usage="usage: add [--check C] [--offline C] [--dir D] [--mail A] [--tell NAME] [--repeat no] <name> <when> <to> [message]"
+    when='' to='' check='' repeat='' offline='' dir='' mail='' tell='' paused='' body=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --check|--offline|--dir|--mail|--repeat) [ $# -ge 2 ] || die "$1 needs a value"; printf -v "${1#--}" %s "$2"; shift 2 ;;
+            --check|--offline|--dir|--mail|--tell|--repeat) [ $# -ge 2 ] || die "$1 needs a value"; printf -v "${1#--}" %s "$2"; shift 2 ;;
             --*) die "unknown option: $1"$'\n'"$usage" ;;
             *) break ;;
         esac
@@ -410,6 +429,7 @@ cmd_add() {
     need_room; valid_name "$name"
     [ ! -e "$IAC_TASKS/$name.task" ] || die "task '$name' exists: change it with 'set $name <field> <value>', or remove it first"
     is_rcpt "$to" || die "<to> must be a board name, a,b,c, * or ?: '$to'"$'\n'"$usage"
+    [ -z "$tell" ] || is_rcpt "$tell" || die "--tell must be a board name, a,b,c or *: '$tell'"
     schedule "$when" new || die "$SCHED_ERR"
     when=$WHEN
     case ${1:-} in --*) die "options go before the task name: $1 (to send a message starting with --, pipe it on stdin)" ;; esac
@@ -423,15 +443,16 @@ cmd_add() {
 }
 
 cmd_set() {
-    [ $# -ge 2 ] || die "usage: set <name> <field> [value]   fields: when to message check offline dir mail repeat"
+    [ $# -ge 2 ] || die "usage: set <name> <field> [value]   fields: when to message check offline dir mail tell repeat"
     local name=$1 field=$2; shift 2
     need_room; need_load "$name"
     case $field in
         when)    schedule "$*" new || die "$SCHED_ERR"; when=$WHEN ;;
         to)      is_rcpt "$*" || die "<to> must be a board name, a,b,c, * or ?: '$*'"; to=$* ;;
         message) [ -n "${*//[[:space:]]/}" ] || die "empty message"; body=$* ;;
+        tell)    [ -z "$*" ] || is_rcpt "$*" || die "tell must be a board name, a,b,c or *: '$*'"; tell=$* ;;
         check|offline|dir|mail|repeat) printf -v "$field" %s "$*" ;;
-        *) die "unknown field: $field   fields: when to message check offline dir mail repeat" ;;
+        *) die "unknown field: $field   fields: when to message check offline dir mail tell repeat" ;;
     esac
     write_task "$name"; sync_units || true
     echo "set $name $field"
@@ -476,6 +497,44 @@ cmd_show() {
     cmd_status "$1" 5
 }
 
+cmd_result() {                                   # the newest result file that exists for the task
+    valid_name "$1"
+    local res
+    res=$(awk -F'\t' -v t="$1" '$2 == t && $5 != "" { print $5 }' "$LOG" 2>/dev/null | tac | while IFS= read -r f; do
+              [ -s "$f" ] && { printf '%s' "$f"; break; }; done) || true
+    [ -n "$res" ] || die "no result yet for task: $1"
+    echo "== $res"; cat "$res"
+}
+
+# Forget old firings. Result files under a task's project dir are the project's
+# and stay; so does a line that cannot be dated.
+cmd_prune() {
+    local days=${1:-30} cutoff tmp n=0 f
+    [[ $days =~ ^[0-9]+$ ]] || die "usage: prune [days]"
+    cutoff=$(date -d "-$days days" +%Y-%m-%dT%H:%M:%S)
+    if [ -s "$LOG" ]; then
+        tmp=$LOG.tmp
+        awk -F'\t' -v c="$cutoff" '$1 !~ /^[0-9]{4}-/ || $1 >= c' "$LOG" >"$tmp" && mv "$tmp" "$LOG"
+    fi
+    while IFS= read -r f; do rm -f "$f"; n=$((n + 1)); done < <(find "$TIME_HOME" -mindepth 2 -name '*.md' -mtime "+$days" 2>/dev/null)
+    echo "pruned: firings before $cutoff, $n result file(s)"
+}
+
+brief() { cat <<EOF
+$CMD: schedule messages and work for agents. Room: ${IAC_ROOM:-not set (export IAC_ROOM)}
+
+  $CMD add brief "weekdays 8am" hub "Prepare my morning brief."    a repeating task
+  $CMD add call "tomorrow 9am" hub "Remind me to call the bank."   once
+  $CMD add --check 'CMD' --repeat no watch "every 10m" hub "MSG"   only when CMD succeeds
+  $CMD list                    what is scheduled, and when each last fired
+  $CMD status                  recent firings: posted, running, done, failed
+  $CMD result brief            the latest result of a task
+  $CMD set brief when "daily 7:30"      change one field (when, to, message, check, ...)
+  $CMD pause brief | resume brief | remove brief
+  $CMD help                    everything: schedule wording, task files, results
+EOF
+}
+
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$SELF"; }
 
 case ${1:-} in
@@ -489,7 +548,9 @@ case ${1:-} in
     list)    cmd_list ;;
     show)    [ $# -eq 2 ] || die "usage: show <name>"; cmd_show "$2" ;;
     status)  shift; cmd_status "$@" ;;
+    result)  [ $# -eq 2 ] || die "usage: result <name>"; cmd_result "$2" ;;
+    prune)   cmd_prune "${2:-}" ;;
     help|-h|--help) usage ;;
-    '')      usage; exit 2 ;;
+    '')      brief; exit 2 ;;
     *)       die "unknown verb: $1   (verbs: $VERBS)" ;;
 esac

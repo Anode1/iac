@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Vasili Gavrilov. ISC License; see LICENSE. */
 #include "claim.h"
 #include "frame.h"
+#include "log.h"
 #include "common.h"
 
 #include <stdio.h>
@@ -68,58 +69,104 @@ static int claim_steal(const char *room, long id, const char *me)
     return won;
 }
 
-/* Mark the "?" at offset ID done (id is what recv printed on stderr) so it is never re-claimed. */
+/* Mark the "?" at offset ID done (id is what recv printed on stderr) so it is
+ * never re-claimed. Only an existing claim, and only its holder: a wrong id
+ * must not plant a "done" marker that hides a task nobody has run. */
 int cmd_ack(const char *room, const char *me, long id)
 {
-    char clp[4096];
+    char clp[4096], st[300], who[256];
+    long epoch;
+    ssize_t r;
     int fd, rc;
     if (snprintf(clp, sizeof clp, "%s/claims/%ld", room, id) >= (int)sizeof clp) return die_path();
-    fd = open(clp, O_WRONLY | O_CREAT, 0600);
-    if (fd < 0) return die("cannot open claim");
+    fd = open(clp, O_RDWR);
+    if (fd < 0) return die("no such claim (the id is the number recv printed after \"claim\")");
     flock(fd, LOCK_EX);
-    rc = (lseek(fd, 0, SEEK_SET) == 0 && ftruncate(fd, 0) == 0 &&
-          claim_write(fd, "done", (long)time(NULL), me) == 0) ? 0 : 1;
+    r = read(fd, st, sizeof st - 1);
+    st[r > 0 ? r : 0] = '\0';
+    who[0] = '\0';
+    if (sscanf(st, "done %ld %255s", &epoch, who) == 2 && strcmp(who, me) == 0) rc = 0;      /* acked before */
+    else if (sscanf(st, "claimed %ld %255s", &epoch, who) == 2 && strcmp(who, me) == 0)
+        rc = (lseek(fd, 0, SEEK_SET) == 0 && ftruncate(fd, 0) == 0 &&
+              claim_write(fd, "done", (long)time(NULL), me) == 0) ? 0 : 1;
+    else rc = 3;
     flock(fd, LOCK_UN);
     close(fd);
+    if (rc == 3) return die("that claim is held by another member");
     return rc ? die("write failed") : 0;
 }
 
-/* Steal one expired claim from claims/ (keyed by offset, so cursor-independent) and re-deliver its frame; 1 if recovered. */
-int recover_orphan(const char *room, const char *me)
+/* The state of claim file CLP: its epoch if it is an unacked claim, else -1. */
+static long claim_epoch(const char *clp)
 {
-    char cld[4096], logp[4096], hdr[8192], from[256], to[4096];
-    DIR *d = NULL;
-    FILE *f = NULL;
+    char st[64];
+    long epoch;
+    ssize_t r;
+    int fd = open(clp, O_RDONLY);
+    if (fd < 0) return -1;
+    r = read(fd, st, sizeof st - 1);
+    close(fd);
+    st[r > 0 ? r : 0] = '\0';
+    return sscanf(st, "claimed %ld", &epoch) == 1 ? epoch : -1;
+}
+
+/* Is the "?" at offset ID finished (acked)? Compaction keeps a task that is not. */
+int claim_done(const char *room, long id)
+{
+    char clp[4096], st[16];
+    ssize_t r;
+    int fd;
+    if (snprintf(clp, sizeof clp, "%s/claims/%ld", room, id) >= (int)sizeof clp) return 0;
+    fd = open(clp, O_RDONLY);
+    if (fd < 0) return 0;
+    r = read(fd, st, sizeof st - 1);
+    close(fd);
+    st[r > 0 ? r : 0] = '\0';
+    return strncmp(st, "done ", 5) == 0;
+}
+
+/* One pass over claims/ (keyed by offset, so cursor-independent): steal one
+ * expired claim and re-deliver its frame (returns 1), and set *WAIT to the
+ * seconds until the earliest claim still held comes up for re-claiming (-1 if
+ * none), so the caller knows how long it may sleep. A task I sent myself is not
+ * mine to run, and waits for another member. */
+int recover_orphan(const char *room, const char *me, long *wait)
+{
+    char cld[4096], clp[4400], from[IAC_FROM_BUF], to[IAC_TO_BUF];
+    long ttl = claim_ttl(), now = (long)time(NULL);
     struct dirent *e;
+    DIR *d;
     int rc = 0;
+    *wait = -1;
     if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld) return 0;
-    if (p_log(logp, sizeof logp, room)) return 0;
     d = opendir(cld);
     if (d == NULL) return 0;                       /* no claims dir yet */
-    while ((e = readdir(d)) != NULL) {
-        long off, epoch;
+    while (rc == 0 && (e = readdir(d)) != NULL) {
+        long off, epoch, next, left;
         size_t len;
         char *end;
+        roomlog l;
         if (e->d_name[0] == '.') continue;
         off = strtol(e->d_name, &end, 10);
         if (*end != '\0' || off < 0) continue;     /* not an offset-named claim */
-        if (!claim_steal(room, off, me)) continue; /* done, active, or lost the race */
-        f = fopen(logp, "r");                      /* stolen: re-deliver the frame */
-        if (f == NULL) continue;
-        if (fseek(f, off, SEEK_SET) == 0 &&
-            fgets(hdr, sizeof hdr, f) != NULL && strchr(hdr, '\n') != NULL &&
-            sscanf(hdr, "%255[^|]|%4095[^|]|%ld|%zu", from, to, &epoch, &len) == 4 &&
-            len <= sizeof g_body && fread(g_body, 1, len, f) == len) {
+        if (snprintf(clp, sizeof clp, "%s/%s", cld, e->d_name) >= (int)sizeof clp) continue;
+        if ((epoch = claim_epoch(clp)) < 0) continue;                  /* done */
+        if ((left = epoch + ttl + 1 - now) > 0) {                      /* still held: note when it expires */
+            if (*wait < 0 || left < *wait) *wait = left;
+            continue;
+        }
+        if (log_open(&l, room) != 0) break;
+        if (log_frame(&l, off, from, to, &epoch, &len, &next) == FRAME_OK &&
+            strcmp(from, me) != 0 &&
+            claim_steal(room, off, me) &&          /* lost the race to another stealer: skip */
+            log_body(&l, g_body, len) == 0) {
             fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, off);
             fwrite(g_body, 1, len, stdout);
             fflush(stdout);
             rc = 1;
-            goto done;                             /* single exit: close f + dir below */
         }
-        fclose(f); f = NULL;
+        log_close(&l);
     }
-done:
-    if (f != NULL) fclose(f);
-    if (d != NULL) closedir(d);
+    closedir(d);
     return rc;
 }

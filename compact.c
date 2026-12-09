@@ -1,6 +1,8 @@
 /* iac -- see compact.h.
  * Copyright (c) 2026 Vasili Gavrilov. ISC License; see LICENSE. */
 #include "compact.h"
+#include "log.h"
+#include "claim.h"
 #include "frame.h"
 #include "common.h"
 
@@ -8,166 +10,170 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <dirent.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 
-/* Skip one frame in F, leaving it at the next; returns the frame's byte length, 0 at EOF, -1 on a partial tail. */
-static long frame_skip(FILE *f)
-{
-    char hdr[8192], from[256], to[4096];
-    long epoch, pos = ftell(f), flen;
-    size_t len;
-    if (pos < 0 || fgets(hdr, sizeof hdr, f) == NULL) return 0;      /* EOF */
-    if (strchr(hdr, '\n') == NULL) return -1;                        /* partial header */
-    if (sscanf(hdr, "%255[^|]|%4095[^|]|%ld|%zu", from, to, &epoch, &len) != 4) return -1;
-    flen = (long)strlen(hdr) + (long)len + 1;
-    if (fseek(f, pos + flen, SEEK_SET) != 0) return -1;
-    return flen;
-}
-
-/* Print the room log; with TAIL > 0, only the last TAIL frames (count, then skip the front, then dump). */
+/* Print the room log's frames; with TAIL > 0, only the last TAIL of them. */
 int cmd_log(const char *room, long tail)
 {
-    char logp[4096], buf[8192];
-    size_t n;
-    FILE *f;
-    if (p_log(logp, sizeof logp, room)) return die_path();
-    f = fopen(logp, "r");
-    if (f == NULL) return die("no such room");
+    char buf[8192], from[IAC_FROM_BUF], to[IAC_TO_BUF];
+    long pos, epoch, next, total = 0;
+    size_t len, n;
+    roomlog l;
+    int k = log_open(&l, room);
+    if (k == 1) return die_at("no log in room", room);
+    if (k != 0) return k;
+    pos = l.base;
     if (tail > 0) {
-        long total = 0, skip;
-        while (frame_skip(f) > 0) total++;           /* pass 1: count frames */
-        rewind(f);
-        skip = total > tail ? total - tail : 0;
-        while (skip-- > 0 && frame_skip(f) > 0) { }   /* pass 2: drop the front */
+        while (log_frame(&l, pos, from, to, &epoch, &len, &next) == FRAME_OK) { total++; pos = next; }   /* pass 1: count */
+        pos = l.base;
+        for (total -= tail; total > 0 && log_frame(&l, pos, from, to, &epoch, &len, &next) == FRAME_OK; total--) pos = next;
     }
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) fwrite(buf, 1, n, stdout);
-    fclose(f);
+    if (fseek(l.f, log_phys(&l, pos), SEEK_SET) == 0)
+        while ((n = fread(buf, 1, sizeof buf, l.f)) > 0) fwrite(buf, 1, n, stdout);
+    log_close(&l);
     return 0;
 }
 
-/* phase 1: keep = min over every <name>.cur; *nreaders gets the cursor count.
- * Returns the min cursor, -1 if no readers, -2 if the room won't open. */
-static long compact_min_cursor(const char *room, long *nreaders)
+static int exists(const char *room, const char *sub, const char *name)
 {
-    char p1[4096];
-    long keep = -1, n = 0;
-    DIR *d = opendir(room);
+    char p[4400];
+    return snprintf(p, sizeof p, "%s/%s%s", room, sub, name) < (int)sizeof p && access(p, F_OK) == 0;
+}
+
+/* The lowest cursor among the room's members (the names in roster/); a member
+ * with no cursor file has read nothing. Returns -1 if the room has no members. */
+static long min_cursor(const char *room, long *members)
+{
+    char p[4400];
+    long keep = -1, c;
     struct dirent *e;
-    if (d == NULL) return -2;
+    DIR *d;
+    *members = 0;
+    if (snprintf(p, sizeof p, "%s/roster", room) >= (int)sizeof p || (d = opendir(p)) == NULL) return -1;
     while ((e = readdir(d)) != NULL) {
-        size_t l = strlen(e->d_name);
-        long c;
-        if (l < 5 || strcmp(e->d_name + l - 4, ".cur") != 0) continue;
-        if (snprintf(p1, sizeof p1, "%s/%s", room, e->d_name) >= (int)sizeof p1) continue;
-        c = read_cursor(p1);
+        if (e->d_name[0] == '.' || !ok_name(e->d_name)) continue;
+        if (p_cur(p, sizeof p, room, e->d_name)) continue;
+        c = read_cursor(p);
         if (keep < 0 || c < keep) keep = c;
-        n++;
+        (*members)++;
     }
     closedir(d);
-    *nreaders = n;
     return keep;
 }
 
-/* phase 2: shift the log left by *keep bytes, in place, under the append lock
- * (so no concurrent append is lost). Caps *keep to the size. 0 ok, -1 on open fail. */
-static int compact_shift_log(const char *logp, long *keep)
+/* Must the frame at OFF stay? An unfinished "?" task, or mail for a name that
+ * has never been in the room (no roster entry and no cursor): dropping either
+ * would lose a message nobody has had the chance to read. WHY gets the reason. */
+static int pinned(const char *room, const char *to, long off, char *why, size_t n)
 {
-    struct stat st;
-    char buf[65536];
-    long src, dst, rem;
-    int fd = open(logp, O_RDWR);
-    if (fd < 0) return -1;
-    flock(fd, LOCK_EX);
-    if (fstat(fd, &st) != 0) { flock(fd, LOCK_UN); close(fd); return -2; }   /* stat failed */
-    if (*keep > (long)st.st_size) *keep = (long)st.st_size;
-    src = *keep; dst = 0; rem = (long)st.st_size - *keep;
-    while (rem > 0) {
-        size_t want = rem < (long)sizeof buf ? (size_t)rem : sizeof buf;
-        ssize_t r = pread(fd, buf, want, src);
-        if (r <= 0 || pwrite(fd, buf, (size_t)r, dst) != r) break;
-        src += r; dst += r; rem -= r;
+    char name[IAC_NAME_MAX + 1];
+    const char *p = to;
+    if (strcmp(to, "*") == 0) return 0;
+    if (strcmp(to, "?") == 0) {
+        if (claim_done(room, off)) return 0;
+        snprintf(why, n, "a \"?\" task at offset %ld that no worker has acked", off);
+        return 1;
     }
-    if (ftruncate(fd, (long)st.st_size - *keep) != 0) { /* best effort */ }
-    flock(fd, LOCK_UN);
-    close(fd);
+    while (*p != '\0') {
+        size_t k = strcspn(p, ",");
+        if (k <= IAC_NAME_MAX) {
+            memcpy(name, p, k); name[k] = '\0';
+            if (!exists(room, "roster/", name)) {
+                char cur[IAC_NAME_MAX + 8];
+                snprintf(cur, sizeof cur, "%s.cur", name);
+                if (!exists(room, "", cur)) {
+                    snprintf(why, n, "mail at offset %ld for \"%s\", who has never read (to release it: iac join <room> %s)", off, name, name);
+                    return 1;
+                }
+            }
+        }
+        p += k;
+        if (*p == ',') p++;
+    }
     return 0;
 }
 
-/* phase 3: shift every cursor down by keep (all are >= keep, so none goes negative). */
-static void compact_shift_cursors(const char *room, long keep)
+/* Remove the claim files of frames that are gone (all below KEEP are acked). */
+static void drop_claims(const char *room, long keep)
 {
-    char p1[4096];
-    DIR *d = opendir(room);
+    char cld[4096], p[4400];
     struct dirent *e;
-    if (d == NULL) return;
-    while ((e = readdir(d)) != NULL) {
-        size_t l = strlen(e->d_name);
-        long c;
-        if (l < 5 || strcmp(e->d_name + l - 4, ".cur") != 0) continue;
-        if (snprintf(p1, sizeof p1, "%s/%s", room, e->d_name) >= (int)sizeof p1) continue;
-        c = read_cursor(p1);
-        write_cursor(p1, c > keep ? c - keep : 0);
-    }
-    closedir(d);
-}
-
-/* phase 4: drop claims < keep, shift survivors down by keep (two-phase .t rename,
- * no collisions). Returns the survivor count; sets *capped if the list overflowed. */
-static int compact_rekey_claims(const char *room, long keep, int *capped)
-{
-    char cld[4096], p1[4096], p2[4096];
-    long surv[8192];
-    int ns = 0, i;
     DIR *d;
-    struct dirent *e;
-    *capped = 0;
-    if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld) return 0;
-    d = opendir(cld);
-    if (d == NULL) return 0;
+    if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld || (d = opendir(cld)) == NULL) return;
     while ((e = readdir(d)) != NULL) {
-        char *ep;
-        long o;
-        if (e->d_name[0] == '.') continue;
-        o = strtol(e->d_name, &ep, 10);
-        if (*ep != '\0') continue;
-        if (o < keep) {
-            if (snprintf(p1, sizeof p1, "%s/%ld", cld, o) < (int)sizeof p1) unlink(p1);
-        } else if (ns < (int)(sizeof surv / sizeof surv[0])) surv[ns++] = o;
-        else *capped = 1;
+        char *end;
+        long o = strtol(e->d_name, &end, 10);
+        if (e->d_name[0] == '.' || *end != '\0' || o >= keep) continue;
+        if (snprintf(p, sizeof p, "%s/%s", cld, e->d_name) < (int)sizeof p) unlink(p);
     }
     closedir(d);
-    for (i = 0; i < ns; i++)
-        if (snprintf(p1, sizeof p1, "%s/%ld", cld, surv[i]) < (int)sizeof p1 &&
-            snprintf(p2, sizeof p2, "%s/%ld.t", cld, surv[i] - keep) < (int)sizeof p2) rename(p1, p2);
-    for (i = 0; i < ns; i++)
-        if (snprintf(p1, sizeof p1, "%s/%ld.t", cld, surv[i] - keep) < (int)sizeof p1 &&
-            snprintf(p2, sizeof p2, "%s/%ld", cld, surv[i] - keep) < (int)sizeof p2) rename(p1, p2);
-    return ns;
 }
 
-/* Reclaim: drop frames every reader has passed, then re-key cursors and claims.
- * The log is shifted in place under the append lock, so no append is lost.
- * Maintenance op; run in a lull (readers take no log lock -- a racing recv may
- * exit once and simply be retried). */
+/* Reclaim: drop the frames every member has passed. Under the writers' lock,
+ * so no append is lost; readers take no lock and need none, because the old
+ * file stays whole until the rename and a reader's offsets mean the same in
+ * the new one. */
 int cmd_compact(const char *room)
 {
-    char logp[4096];
-    long keep, cursors = 0;
-    int ns, capped = 0, r;
-    if (p_log(logp, sizeof logp, room)) return die_path();
-    keep = compact_min_cursor(room, &cursors);
-    if (keep == -2) return die("no such room");
-    if (keep <= 0) { printf("compact: nothing to drop (min cursor %ld over %ld reader(s))\n",
-                            keep < 0 ? 0 : keep, cursors); return 0; }
-    r = compact_shift_log(logp, &keep);
-    if (r == -1) return die("cannot open room log");
-    if (r == -2) return die("stat failed");
-    compact_shift_cursors(room, keep);
-    ns = compact_rekey_claims(room, keep, &capped);
-    printf("compact: dropped %ld bytes, shifted %ld cursor(s), re-keyed %d claim(s)%s\n",
-           keep, cursors, ns, capped ? " (claim list capped)" : "");
+    char logp[4096], tmp[4200], buf[65536], from[IAC_FROM_BUF], to[IAC_TO_BUF], why[400] = "";
+    long minc, members, pos, epoch, next, keep;
+    size_t len, n;
+    roomlog l;
+    FILE *out;
+    int fd, k, ok;
+
+    if (p_log(logp, sizeof logp, room) || snprintf(tmp, sizeof tmp, "%s.new", logp) >= (int)sizeof tmp) return die_path();
+    fd = log_lock(room, 0);
+    if (fd < 0) return die_at("no log in room", room);
+    unlink(tmp);                                        /* what a killed compaction left behind */
+    k = log_open(&l, room);
+    if (k != 0) { close(fd); return k == 1 ? die_at("no log in room", room) : k; }
+
+    /* a sender killed mid-append left half a frame: cut it here as the next
+     * sender would, so the end recorded below is the end of whole frames */
+    pos = log_settle(&l, room);
+    if (pos < l.end) {
+        fprintf(stderr, "iac: dropped %ld byte(s) of an unfinished frame at the end of the log\n", l.end - pos);
+        if (ftruncate(fd, log_phys(&l, pos)) != 0) { log_close(&l); close(fd); return die("cannot repair the log's end"); }
+        l.end = pos;
+    }
+    minc = min_cursor(room, &members);
+    if (minc > l.end) minc = l.end;
+    /* walk the frames below the lowest cursor; stop at the first that must stay.
+     * POS is always a frame boundary, whatever the cursors say. */
+    for (pos = l.base; pos < minc; pos = next) {
+        k = log_frame(&l, pos, from, to, &epoch, &len, &next);
+        if (k == FRAME_END) break;
+        if (k == FRAME_BAD) { next = log_resync(&l, pos); if (next > minc) break; continue; }   /* damage goes with the rest */
+        if (next > minc) break;
+        if (strcmp(to, "?") == 0 && !log_body_ok(&l, len)) continue;       /* a damaged task: nobody can run it */
+        if (pinned(room, to, pos, why, sizeof why)) break;
+    }
+    keep = pos;
+    if (keep <= l.base) {
+        printf("compact: nothing to drop (lowest cursor %ld over %ld member(s))%s%s\n",
+               minc < 0 ? 0 : minc, members, why[0] ? "; kept: " : "", why);
+        log_close(&l); close(fd);
+        return 0;
+    }
+
+    /* the new log: its base line, then every byte from KEEP on */
+    out = fopen(tmp, "w");
+    ok = out != NULL && fprintf(out, "#base %ld %08lx\n", keep, base_sum(keep)) > 0 &&
+         fseek(l.f, log_phys(&l, keep), SEEK_SET) == 0;
+    while (ok && (n = fread(buf, 1, sizeof buf, l.f)) > 0) ok = fwrite(buf, 1, n, out) == n;
+    ok = ok && !ferror(l.f) && fflush(out) == 0 && fsync(fileno(out)) == 0;
+    if (out != NULL && fclose(out) != 0) ok = 0;
+    if (!ok || rename(tmp, logp) != 0) {                /* the old log is untouched */
+        unlink(tmp); log_close(&l); close(fd);
+        return die("could not write the compacted log; the log is unchanged");
+    }
+    log_close(&l);
+    end_write(room, l.end, keep);                       /* the base's second copy; the end has not moved */
+    close(fd);                                          /* waiting senders re-open the new file */
+    drop_claims(room, keep);
+    printf("compact: dropped %ld bytes below offset %ld; %ld member(s)%s%s\n",
+           keep - l.base, keep, members, why[0] ? "; kept: " : "", why);
     return 0;
 }

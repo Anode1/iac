@@ -41,6 +41,26 @@ not-yet-created room pays the poll tick, because the watch attaches once the
 `log` file exists. A model turn is seconds to minutes, so the transport is three
 to four orders below it.
 
+**Since 2026-12-09 the wait is one kernel sleep, and the table above predates
+it.** `recv` watches the room directory as well as the log and sets the watch
+before it reads the log's size, so the 100 ms tick, the poll tick on a room with
+no log, and the missed-event window are gone. Measured the same day on the same
+host, with a shell harness whose own process starts are in every figure:
+
+| Measure | Before | After |
+|---------|-------:|------:|
+| system calls of a `recv` parked 10 s in an empty room | 451 | 59, one of them `poll` |
+| CPU of a `recv` parked 10 s beside 3,000 acked claim files | 2.17 s | 0.02 s |
+| `send` to `recv` return, median of 60 | 4.78 ms | 4.81 ms |
+| first message into a room with no log, median of 20 | 101 ms (the row above) | 8.3 ms |
+| `send`, 500 in a loop, per call (`/bin/true`: 1.22 ms) | 1.36 ms | 1.42 ms |
+| 1,500 wakes with the sender racing the reader's start: lost, or over 100 ms | not run | 0, worst 11 ms |
+
+The time added to `send` is the read and write of `log.end`, which lets the
+next sender detect a frame cut short by a kill. With the frame sum that followed
+(CRC-32 of the body and of the header), the same loop of 500 sends measures
+1.46 ms per call, and one send of a 1,048,000-byte body takes 10 ms in all.
+
 ## Tokens, measured
 
 Measured on the Anthropic Messages API, which returns exact token usage per call.

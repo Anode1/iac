@@ -15,6 +15,6 @@ int  p_cur(char *b, size_t n, const char *room, const char *me);
 int  p_ros(char *b, size_t n, const char *room, const char *me);
 
 long read_cursor(const char *path);
-void write_cursor(const char *path, long c);
+int  write_cursor(const char *path, long c);    /* 0 on success; the old cursor survives a failure */
 
 #endif /* IAC_FRAME_H */

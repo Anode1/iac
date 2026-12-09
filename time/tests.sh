@@ -212,7 +212,9 @@ task b1 "when: hourly" "" "x";           out=$("$TB" run b1 2>&1); okeq "missing
 task b2 "to: hub" "" "x";                out=$("$TB" run b2 2>&1); okeq "missing when: exit 2" 2 $?; ok "missing when: message" "missing 'when:'" "$out"
 task b3 "when: hourly" "to: hub" "colour: red" "" "x"; out=$("$TB" run b3 2>&1); okeq "unknown header: exit 2" 2 $?; ok "unknown header: message" "unknown header line: colour: red" "$out"
 # no verb, or an unknown one, prints the usage text and exits 2
-out=$("$TB" 2>&1); okeq "no verb: exit 2" 2 $?; ok "no verb: usage" "time_bridge.sh add brief" "$out"
+out=$("$TB" 2>&1); okeq "no verb: exit 2" 2 $?; ok "no verb: short help" "time_bridge.sh add brief" "$out"
+okeq "short help fits a screen" 1 "$([ "$(printf '%s\n' "$out" | wc -l)" -le 15 ] && echo 1)"
+ok "short help: a wrapper shows its own name" "sched add brief" "$(TIME_CMD=sched "$TB" 2>&1)"
 out=$("$TB" frobnicate 2>&1); okeq "unknown verb: exit 2" 2 $?
 # a board that cannot be written is an error exit, not a silent success
 chmod -R a-w "$IAC_ROOM"; "$TB" run p1 >/dev/null 2>&1; rc=$?; chmod -R u+w "$IAC_ROOM"
@@ -340,6 +342,10 @@ out=$(IAC_TASKS=$IAC_TASKS/ "$TB" install 2>&1); okeq "trailing slash is the sam
 mkdir -p "$T/u2"; od='a"b\c%d'
 IAC_TIME_UNITS=$T/u2 IAC_TIME_HOME="$T/$od" "$TB" install >/dev/null 2>&1
 ok "unit quoting" 'a\"b\\c%%d' "$(cat "$T/u2/iac-time@.service")"
+# with the mail bridge configured and no TIME_MAILER, results go through the bridge
+mkdir -p "$T/u3"; : >"$T/mailconf"
+(unset TIME_MAILER; MAIL_CONF=$T/mailconf IAC_TIME_UNITS=$T/u3 "$TB" install >/dev/null 2>&1)
+ok "mailer: the configured mail bridge is the default" "examples/mail_bridge.py" "$(cat "$T/u3/iac-time@.service")"
 # with no tasks list says so
 okeq "empty list" "no tasks in $T/none" "$(IAC_TASKS=$T/none "$TB" list)"
 reset
@@ -382,6 +388,23 @@ ok "status <task>: only that task" "r5" "$("$TB" status r5)"; no "status <task>:
 printf '2026-01-01T00:00:00\tr2\trunning\thub\t%s\n' "$T/old.md" >>"$IAC_TIME_HOME/runs.log"; "$TB" run r2 2>/dev/null; drain >/dev/null
 ok "stale running row with a later firing: died" "died" "$("$TB" status r2 | grep old.md)"
 
+echo "tell"
+"$IAC" join "$IAC_ROOM" phone
+# an offline result goes to the recipient and to the name in tell
+"$TB" add --offline 'echo the-answer' --tell phone t1 hourly nobody "work" >/dev/null 2>&1
+ok "add --tell: header written" "tell: phone" "$(cat "$IAC_TASKS/t1.task")"
+"$TB" run t1 2>/dev/null; ok "tell: the result reaches the second name" "the-answer" "$("$IAC" drain "$IAC_ROOM" phone 2>/dev/null)"
+# a failure goes there too
+task t2 "when: hourly" "to: nobody" "tell: phone" "check: exit 5" "" "x"
+"$TB" run t2 2>/dev/null; ok "tell: failures too" "[time:t2] FAILED" "$("$IAC" drain "$IAC_ROOM" phone 2>/dev/null)"
+# a task taken by a live agent asks that agent to report there, and sends the second name nothing itself
+task t3 "when: hourly" "to: hub" "tell: phone" "" "do it"
+"$TB" run t3 2>/dev/null; ok "tell: a live agent is asked to report" "report to phone" "$(drain)"
+okempty "tell: the firing itself is not copied" "$("$IAC" drain "$IAC_ROOM" phone 2>/dev/null)"
+# a tell that is not a board name is refused
+out=$("$TB" add --tell 'my phone' t4 hourly hub x 2>&1); okeq "bad --tell: exit 2" 2 $?
+drain >/dev/null
+
 echo "board failures"
 # when the post fails the firing is recorded as failed and the exit is non-zero
 task f1 "when: hourly" "to: hub" "" "x"; task f2 "when: hourly" "to: nobody" "offline: echo out" "mail: me@example.org" "" "x"
@@ -395,6 +418,26 @@ ok "offline post failed: result still mailed" "[time:f2] done" "$(cat "$T/mail.l
 out=$(IAC_ROOM=/nonexistent/x/room "$TB" run f1 2>&1); [ $? -ne 0 ]; okeq "unreachable room: fails" 0 $?; ok "unreachable room: says so" "could not post" "$out"
 
 echo "verbs"
+# result prints the newest result file of a task, and says when there is none
+task v1 "when: hourly" "to: hub" "offline: echo first" "" "x"; "$TB" run v1 2>/dev/null
+task v1 "when: hourly" "to: hub" "offline: echo second" "" "x"; "$TB" run v1 2>/dev/null; drain >/dev/null
+out=$("$TB" result v1); ok "result: latest content" "second" "$out"; no "result: not an older one" "first" "$out"; ok "result: names the file" "== $(resof v1)" "$out"
+task v2 "when: hourly" "to: hub" "" "x"; "$TB" run v2 2>/dev/null; drain >/dev/null
+out=$("$TB" result v2 2>&1); okeq "result with none written: exit 2" 2 $?; ok "result with none written: message" "no result yet" "$out"
+# prune forgets firings older than the given days: log lines and the store's result files; newer ones and project results stay
+mkdir -p "$IAC_TIME_HOME/old" "$T/proj dir/time-results"
+echo o >"$IAC_TIME_HOME/old/20200101-000000.md"; touch -d '2020-01-01' "$IAC_TIME_HOME/old/20200101-000000.md"
+echo p >"$T/proj dir/time-results/old-20200101-000000.md"; touch -d '2020-01-01' "$T/proj dir/time-results/old-20200101-000000.md"
+printf '2020-01-01T00:00:00\told\tdone\thub\t%s\n' "$IAC_TIME_HOME/old/20200101-000000.md" >>"$IAC_TIME_HOME/runs.log"
+out=$("$TB" prune 30); ok "prune: reports" "1 result file(s)" "$out"
+okeq "prune: the old log line is gone" 0 "$(grep -c '^2020' "$IAC_TIME_HOME/runs.log")"
+ok "prune: today's log lines stay" "v1" "$(cat "$IAC_TIME_HOME/runs.log")"
+okeq "prune: the old result file is gone" "" "$(ls "$IAC_TIME_HOME/old")"
+ok "prune: recent results stay" "second" "$("$TB" result v1)"
+okeq "prune: a project's results are not touched" "p" "$(cat "$T/proj dir/time-results/old-20200101-000000.md")"
+out=$("$TB" prune soon 2>&1); okeq "prune: days must be a number" 2 $?
+# help prints the full reference
+ok "help: full reference" "A task file" "$("$TB" help)"
 # help succeeds; an unknown verb is named with the list of verbs
 "$TB" help >/dev/null 2>&1; okeq "help: exit 0" 0 $?
 out=$("$TB" frobnicate 2>&1); ok "unknown verb: named" "unknown verb: frobnicate" "$out"; ok "unknown verb: lists verbs" "pause resume" "$out"

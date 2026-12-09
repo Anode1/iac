@@ -5,9 +5,11 @@ description: Schedule something for later or on a repeating schedule, and report
 
 # iac-time: schedule tasks in plain words
 
-The user never needs to see cron or systemd. One script holds everything:
-`time_bridge.sh`, two directories above this file. It needs `IAC_ROOM` set to
-the board directory.
+The user never needs to see cron or systemd. The command is `sched` when it is
+on the PATH (it knows the board). Otherwise it is `time_bridge.sh` in the plugin
+root, two directories above the real location of this file, with `IAC_ROOM` set
+to the board directory. The examples below write `time_bridge.sh`; `sched`
+takes the same arguments. `time/README.md` beside the script is the user guide.
 
 ## Schedule
 
@@ -32,6 +34,7 @@ Options go before the task name:
 | `--offline '<command>'` | The work must happen with no agent on the board. The command gets the message in `$TIME_MSG` and the result path in `$TIME_RESULT`, e.g. `claude -p "$TIME_MSG" --allowedTools Read Write`. |
 | `--dir <project dir>` | The task belongs to a project. Commands run there and results go to `<dir>/time-results/`. |
 | `--mail <address>` | The user wants offline results and failures by email. |
+| `--tell <name>` | Someone besides the worker should learn the outcome, e.g. `--tell mail` or `--tell phone` when the mail or Telegram bridge is on the board. |
 
 Ask the user before adding `--offline` or `--check`: they run commands unattended.
 Then tell the user the task name and the schedule in their own words.
@@ -58,6 +61,7 @@ the task itself broke; tell the user and name the result file.
     time_bridge.sh list                  # tasks, schedules, last firing; PAUSED and BROKEN are marked
     time_bridge.sh show <task-name>      # the task and its last firings
     time_bridge.sh status [task-name] [N]  # last N firings: status and result file
+    time_bridge.sh result <task-name>    # print the latest result
 
 Statuses: `posted` (handed to an agent, no result yet), `running`, `done`,
 `failed`, `died`. When the user asks what a task produced, read the result file
