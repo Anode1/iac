@@ -42,3 +42,34 @@ stale cursor pins `compact`, blocking the log bound above. Add a reap:
 The two are one story: **bounded logs need dead readers cleared out of the way.**
 Ship the size warning first (safe, immediately useful), then the reap, then let
 `send` compact opportunistically once nothing stale is pinning the log.
+
+## Possible goal outside the engine: schedule by free speech
+
+Not a change to the C engine, and not planned work: a direction that the time
+bridge ([`time/time_bridge.sh`](../time/time_bridge.sh)) makes reachable.
+
+A person says or types "every Friday at five send me the week's summary" and a
+task exists. Two steps, the first already works:
+
+- **Through an agent with the skill.** `time/skills/iac-time/SKILL.md` teaches an agent to turn such
+  a sentence into `time_bridge.sh add`. This covers anyone already talking to a
+  command-line agent.
+- **Through an MCP server.** Offer the bridge's verbs as MCP tools over the same
+  task files. Then any MCP client can schedule, including desktop and voice front
+  ends whose users never open a terminal, and the tasks stay plain files that no
+  vendor owns. The server runs no agent: the client's agent hears the sentence
+  and decides what to call, and the server answers one verb per tool call.
+
+Design rules for the second step, taken from an MCP interface the author built
+over a web application's API, where they held up in use:
+
+| Rule | Here |
+| --- | --- |
+| A tool is one existing verb | `list`, `add`, `remove`, `run` map to the script's verbs; a new tool is a table row, with no logic of its own |
+| Scope only subtracts | A read scope offers `list` and the run history; a write scope adds `add` and `remove`. A voice assistant that only reports gets read |
+| The agent proposes, a person approves | A task that spends (an `offline:` agent run) or runs a `check:` command is written as proposed and does not fire until a person approves it from the terminal. A newer proposal for the same name replaces the earlier one. This also covers a misheard sentence |
+| An unknown argument is refused | A schedule or field the tool does not have is an error, so an invented option cannot read as applied |
+| Notes from the owner reach every agent | A plain file of standing rules ("nothing before 08:00", "summaries go to email") is handed to the agent on connect, after the tool descriptions, which win where the two disagree |
+
+Open question: how a person with no agent parked on the board receives the
+result. The `offline:` header plus a messenger bridge is the likely answer.
