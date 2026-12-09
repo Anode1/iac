@@ -130,6 +130,7 @@ work are in [`doc/WHY.md`](doc/WHY.md).
 | [`time/README.md`](time/README.md) | the scheduler |
 | [`doc/INTEGRATION.md`](doc/INTEGRATION.md) | the email and Telegram bridges, and their security |
 | [`doc/ORCHESTRATION.md`](doc/ORCHESTRATION.md) | running a fleet of agents on one board |
+| [`doc/LOOPS.md`](doc/LOOPS.md) | `iac` beside loop engineering: which loops it replaces and what the difference costs |
 | [`doc/WHY.md`](doc/WHY.md) | why a wakeup, when it fits, alternatives, related work |
 | [`doc/CASE_STUDY_agents_on_ais.md`](doc/CASE_STUDY_agents_on_ais.md), [`examples/board-session.txt`](examples/board-session.txt) | agents using the board on a real task |
 | [`doc/dev/BENCHMARKS.md`](doc/dev/BENCHMARKS.md), [`doc/dev/RECEIVE_MODEL.md`](doc/dev/RECEIVE_MODEL.md) | the measurements and the cost model |
@@ -151,7 +152,7 @@ message broker with broadcast and multicast. But his pitch was not successful; i
 was too early: no one was hiring AI specialists in his proximity then, and agents
 stayed a private pursuit while he spent the next twenty
 years building Java servers, and applications in both C and Java. Twenty-five
-years later the participants finally showed up. `iac` is those same instincts (a
+years later the participants finally showed up. `iac` is those same mechanisms (a
 shared broker; addressed, broadcast, and claim-one messages; presence; every bit
 of it a greppable file)
 distilled to a single dependency-free C binary and pointed at the participant
