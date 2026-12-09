@@ -1,4 +1,4 @@
-# Why iac: the argument, the alternatives, the lineage
+# Why iac: the argument and the alternatives
 
 What `iac` is and how to install it is in the [README](../README.md); every verb and file is in [REFERENCE.md](REFERENCE.md).
 
@@ -195,28 +195,3 @@ order across many senders, no one-write broadcast, no per-reader cursor, no
 atomic claim-one, no presence. `iac` is those semantics over an append-only log;
 the pipe is the transport it would have used, plus the coordination a fleet
 actually needs.
-
-## Lineage
-
-The shape is older than the LLMs it now serves, and so is the taste behind it.
-The author has run Linux since 1994 (Slackware 2, kernel 1.x) and has always
-preferred plain text files and small Unix tools to heavier machinery. He first
-simulated asynchronous agent communication in Ada at university in 1995, using
-its elegant rendezvous mechanism. Having specialized in AI (the era when agents
-were built on frames and rule-based systems) he had programmed a few such
-systems at work, on custom DSLs and in Java and C. He tried to build software
-agents in Java in early 2001 (including a backprop neural network with
-hyperparameterization) and around the same time wrote `ljms`, a peer-to-peer
-message broker with broadcast and multicast. But his pitch was not successful; it
-was too early: no one was hiring AI specialists in his proximity then, and agents
-stayed a private pursuit while he spent the next twenty
-years building Java servers, and applications in both C and Java. Twenty-five
-years later the participants finally showed up. `iac` is those same instincts (a
-shared broker; addressed, broadcast, and claim-one messages; presence; every bit
-of it a greppable file)
-distilled to a single dependency-free C binary and pointed at the participant
-that at last exists: an agent, which can only be woken by a returning process.
-
-<img src="../screenshots/bigus-bigus-1998-constructing-intelligent-agents-with-java.jpg" alt="Joseph P. Bigus and Jennifer Bigus, Constructing Intelligent Agents with Java (Wiley, 1998)" width="240">
-
-*Joseph P. Bigus & Jennifer Bigus, Constructing Intelligent Agents with Java (Wiley, 1998): a period marker for the Java-agents pursuit above.*
