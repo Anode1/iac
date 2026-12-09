@@ -94,8 +94,8 @@ okeq "multi-line and non-ASCII text intact" $'line one\nline two: \xc3\xa9\xd1\x
 IAC_FROM=hub "$IAC" send "$IAC_ROOM" phone -- "done: 42 files"
 until_sent "done: 42 files"; ok "board -> phone: delivered to the chat, sender shown" "42|hub: done: 42 files" "$(sent)"
 # a message that names its own sender in brackets is passed as it is
-IAC_FROM=time "$IAC" send "$IAC_ROOM" phone -- "[time:call] Call the bank."
-until_sent "Call the bank"; ok "a bracketed sender is not doubled" "42|[time:call] Call the bank." "$(sent)"
+IAC_FROM=time "$IAC" send "$IAC_ROOM" phone -- "[time:call] Call the garage."
+until_sent "Call the garage"; ok "a bracketed sender is not doubled" "42|[time:call] Call the garage." "$(sent)"
 # a message longer than Telegram accepts goes out in pieces
 cat "$T/sent" >>"$T/allsent"; : >"$T/sent"; head -c 9000 /dev/zero | tr '\0' x | IAC_FROM=hub "$IAC" send "$IAC_ROOM" phone
 for i in $(seq 60); do [ "$(sent | wc -l)" -ge 3 ] && break; sleep 0.1; done

@@ -14,7 +14,7 @@
 #   export IAC_ROOM=~/iac/room
 #   time_bridge.sh add brief "weekdays 08:00" hub "Prepare my morning brief."
 #   time_bridge.sh add --check 'grep -q ERROR app.log' watch "every 10m" hub "Errors in app.log."
-#   time_bridge.sh add call "tomorrow 9am" hub "Remind me to call the bank."
+#   time_bridge.sh add call "tomorrow 9am" hub "Remind me to call the garage."
 #
 # Verbs:
 #   add [options] <name> <when> <to> [message]   new task (message from stdin if omitted)
@@ -523,7 +523,7 @@ brief() { cat <<EOF
 $CMD: schedule messages and work for agents. Room: ${IAC_ROOM:-not set (export IAC_ROOM)}
 
   $CMD add brief "weekdays 8am" hub "Prepare my morning brief."    a repeating task
-  $CMD add call "tomorrow 9am" hub "Remind me to call the bank."   once
+  $CMD add call "tomorrow 9am" hub "Remind me to call the garage."   once
   $CMD add --check 'CMD' --repeat no watch "every 10m" hub "MSG"   only when CMD succeeds
   $CMD list                    what is scheduled, and when each last fired
   $CMD status                  recent firings: posted, running, done, failed

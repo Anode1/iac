@@ -214,8 +214,8 @@ okeq "an HTML-only mail is read as text" $'a & b\nc\nd' "$("$IAC" recv "$IAC_ROO
 IAC_FROM=hub "$IAC" send "$IAC_ROOM" mail -- $'done: 42 files\nall green'
 until_sent "all green"; ok "board -> mail: to you, sender in the subject, whole text in the body" 'me@example.org|hub: done: 42 files|done: 42 files\nall green' "$(sent)"
 # a message that names its own sender in brackets is passed as it is
-IAC_FROM=time "$IAC" send "$IAC_ROOM" mail -- "[time:call] Call the bank."
-until_sent "Call the bank"; ok "a bracketed sender is not doubled" "me@example.org|[time:call] Call the bank.|" "$(sent)"
+IAC_FROM=time "$IAC" send "$IAC_ROOM" mail -- "[time:call] Call the garage."
+until_sent "Call the garage"; ok "a bracketed sender is not doubled" "me@example.org|[time:call] Call the garage.|" "$(sent)"
 # the bridge's own mail, landing in the mailbox it reads, is not obeyed
 cp "$T/outbox/2.eml" "$T/in.tmp"; sed -i 's/^From: .*/From: me@example.org/; 1i Authentication-Results: mx.example.org; dmarc=pass' "$T/in.tmp"
 n=$((n+1)); mv "$T/in.tmp" "$T/inbox/$n.eml"; letter me@example.org "fifth" ""

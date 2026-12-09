@@ -89,7 +89,7 @@ a model call: 12 an hour on a quiet board.
 
 A scheduled task, in words to an agent that has the skill, or by hand:
 
-    sched add call "tomorrow 9am" mail "Call the bank."
+    sched add call "tomorrow 9am" mail "Call the garage."
 
 ## Against the alternatives
 

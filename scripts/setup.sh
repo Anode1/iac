@@ -57,5 +57,5 @@ Try it:
   iac recv $room me 90                                  wait for it (asleep until it fires)
   sched status                                          what ran
 
-Or tell your agent: "remind me tomorrow at nine to call the bank".
+Or tell your agent: "remind me tomorrow at nine to call the garage".
 NEXT

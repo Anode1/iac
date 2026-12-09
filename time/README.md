@@ -22,7 +22,7 @@ Running while logged out, results by mail and a move to another machine are in
 | I want to | Command |
 | --- | --- |
 | add a repeating task | `sched add brief "weekdays 8am" hub "Prepare my morning brief."` |
-| add a reminder, once | `sched add call "tomorrow 9am" hub "Remind me to call the bank."` |
+| add a reminder, once | `sched add call "tomorrow 9am" hub "Remind me to call the garage."` |
 | see what is scheduled | `sched list` |
 | see what ran and how it ended | `sched status` or `sched status brief` |
 | read the latest result | `sched result brief` |
@@ -55,34 +55,84 @@ An unattended task, done by a headless agent:
 Any agent CLI fits: `codex exec "$TIME_MSG"`. A headless agent cannot answer a
 permission prompt, so grant what the task needs with `--allowedTools`.
 
-## Examples
+## Scenarios
 
-Tell me once when a page mentions a word, checking every 30 minutes:
+Each has the sentence you can say to an agent that has the skill, and the
+command it comes to. `mail` is the mail bridge's name on the board
+([`doc/INTEGRATION.md`](../doc/INTEGRATION.md)); with the Telegram bridge it is
+`phone`.
+
+### Reminders: no agent runs, no tokens
+
+"Remind me tomorrow at nine to call the garage."
+
+    sched add call "tomorrow 9am" mail "Call the garage."
+
+"Every weekday at half past five, remind me to log my hours."
+
+    sched add hours "weekdays 17:30" mail "Log your hours."
+
+### Watches: a shell check runs, and you hear only when it is true
+
+"Tell me once if the root disk goes above 90%."
+
+    sched add --repeat no \
+        --check '[ "$(df --output=pcent / | tail -1 | tr -dc 0-9)" -gt 90 ]' \
+        disk "every 15m" mail "The root disk is above 90%."
+
+"Tell me once when the news page mentions a release."
 
     sched add --repeat no \
         --check 'set -o pipefail; curl -fsS https://example.org/news | grep -qi "release"' \
-        release "every 30m" hub "The news page mentions a release."
+        release "every 30m" mail "The news page mentions a release."
 
 `set -o pipefail` makes a dead site a reported failure instead of a silent skip.
 
-A weekly summary that belongs to a project, results kept in the project:
+"Each morning, tell me if the backup is older than two days."
 
-    sched add --dir ~/proj --offline 'claude -p "$TIME_MSG" --allowedTools Read Bash' \
+    sched add --check '[ -z "$(find ~/backup/latest.tar -mtime -2 2>/dev/null)" ]' \
+        backup "daily 08:00" mail "The backup is older than two days."
+
+`--repeat no` reports a condition once and again only after it has been false;
+without it a true check reports at every firing.
+
+### Work: a headless agent runs at the time, tokens once per firing
+
+"Every weekday at 7:30 mail me five headlines about systemd."
+
+    sched add --mail me@example.org \
+        --offline 'claude -p "$TIME_MSG" --allowedTools Read WebFetch' \
+        news "weekdays 7:30" nobody "List today's five main headlines about systemd, one line each."
+
+"Every Friday at five, summarise this week's commits in ~/proj; keep the results there and mail them."
+
+    sched add --dir ~/proj --mail me@example.org \
+        --offline 'claude -p "$TIME_MSG" --allowedTools Read Bash' \
         week "Fri 17:00" nobody "Summarise this week's commits in this repository."
 
-Results by email as well:
+"Each night at two, run the tests in ~/proj; if they fail, find out why and mail me."
 
-    sched set week mail me@example.org
+    sched add --dir ~/proj --mail me@example.org \
+        --check '! make -s ut >/dev/null 2>&1' \
+        --offline 'claude -p "$TIME_MSG" --allowedTools Read Bash' \
+        tests "daily 02:00" nobody "make ut fails in this repository. Find the failing test and say why."
 
-The outcome as a board message to you, with a bridge running
-([`doc/INTEGRATION.md`](../doc/INTEGRATION.md)): `mail` for the mail bridge,
-`phone` for Telegram. Unlike `--mail`, you can answer it:
+The check costs nothing; the agent runs only on a night the tests fail.
 
-    sched set week tell mail
+### To a session that is already running
 
-A reminder needs no agent at all when it is addressed to a bridge's name:
+"Wake my session every weekday at eight to prepare the brief."
 
-    sched add call "tomorrow 9am" mail "Call the bank."
+    sched add brief "weekdays 8am" hub "Prepare my morning brief."
+
+The session parked on `hub` wakes holding its context. If it is not there, the
+message waits in the log for its next `iac drain`.
+
+### After adding
+
+    sched run disk          # fire it once now, to see what it does
+    sched status            # what ran and how it ended
+    sched set week tell mail    # also send the outcome as a board message you can answer
 
 ## Results
 
