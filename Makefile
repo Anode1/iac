@@ -26,6 +26,7 @@ $(BIN): $(OBJS)
 # own feature-test #defines, so it compiles without CPPFLAGS.
 ut: $(BIN) tests
 	./tests
+	bash time/tests.sh ./$(BIN) || [ $$? -eq 77 ]
 
 tests: tests.c
 	$(CC) $(CFLAGS) -o tests tests.c
@@ -35,6 +36,7 @@ tests: tests.c
 examples: examples/kbd_driver
 	bash -n examples/tg_bridge.sh
 	bash -n examples/wa_bridge.sh
+	bash -n time/time_bridge.sh
 examples/kbd_driver: examples/kbd_driver.c
 	$(CC) $(CFLAGS) -o $@ examples/kbd_driver.c $(LDFLAGS)
 

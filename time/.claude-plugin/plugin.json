@@ -1,0 +1,6 @@
+{
+  "name": "iac-time",
+  "version": "0.1.0",
+  "description": "Schedule tasks for agents in plain words: a task file, a systemd timer, and the iac board as the wakeup.",
+  "license": "MIT"
+}

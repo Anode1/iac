@@ -111,6 +111,65 @@ Same pattern, different two calls:
 - **Signal** -- `signal-cli` in JSON-RPC mode; workable, clunkier to run.
 - **Email** -- an IMAP poll in, an SMTP send out; high-latency but zero platform.
 
+## Time, the clock as a name
+
+[`time/time_bridge.sh`](../time/time_bridge.sh) makes the clock a sender on the
+board. It lives in its own directory, `time/`, which is also a Claude Code
+plugin (`iac-time`) carrying the skill that turns a spoken request into a task.
+A task is a file holding a schedule, a recipient and a message; systemd user
+timers fire it, and the bridge runs for a moment per firing.
+
+    export IAC_ROOM=/tmp/room
+    time/time_bridge.sh add brief "weekdays 08:00" hub "Prepare my morning brief."
+    time/time_bridge.sh add disk  "every 15m"      hub "Root disk is above 90%."
+    time/time_bridge.sh add --check 'grep -q ERROR app.log' --repeat no watch "every 10m" hub "Errors in app.log."
+    time/time_bridge.sh add call "tomorrow 9am" hub "Remind me to call the bank."
+    time/time_bridge.sh list
+    time/time_bridge.sh status
+
+`set <name> <field> <value>` changes one field of a task and keeps the rest,
+`pause` and `resume` stop and restart its schedule, `show` prints it with its
+last firings, `remove` deletes it. `add` refuses a name that exists.
+
+An agent parked on `iac recv` wakes on the firing. With no agent online the
+message waits in the log for the next `iac drain`. Optional headers in the task
+file (`$IAC_TASKS/<name>.task`, default `~/.config/iac/tasks`) change that; each
+is also an option of `add` (`--check`, `--repeat`, `--offline`, `--dir`, `--mail`):
+
+| Header | Effect |
+| --- | --- |
+| `check:` | A shell command run first. Exit 0 posts, with its output appended; exit 1 stays silent; any other exit posts a `FAILED` notice. A passing check costs no tokens. |
+| `repeat: no` | A check that stays true posts once, and again only after it has been false. |
+| `offline:` | A shell command run when the recipient is not online, with the message in `$TIME_MSG` and the result path in `$TIME_RESULT`. Any agent CLI fits: `claude -p "$TIME_MSG"`, `codex exec "$TIME_MSG"`. |
+| `dir:` | A project directory. `check` and `offline` run inside it, and results go to `<dir>/time-results/`. |
+| `mail:` | An address that receives each result the bridge writes (offline output, failures), through `$TIME_MAILER` (default `mail`). |
+
+**Results.** Every firing that posts gets a result file, one per firing, under
+`~/.local/state/iac-time/<name>/` or the task's `dir`. The message ends with
+"Write the result to: <path>", so an agent that handles the firing leaves its
+work there. One log, `~/.local/state/iac-time/runs.log`, has a line per firing:
+time, task, status, recipient, result file. `status` prints it:
+
+    WHEN                 TASK    STATUS   TO   RESULT
+    2026-12-09T08:00:00  brief   done     hub  ~/.local/state/iac-time/brief/20261209-080000.md
+    2026-12-09T08:15:01  disk    failed   hub  ~/.local/state/iac-time/disk/20261209-081501.md
+
+`posted` is handed to an agent with no result file yet, `running` is an offline
+command at work, `died` is marked running with no process holding the task.
+`list` shows each task's last firing, quiet ones included.
+
+Schedules: `every 15m`, `hourly`, `daily 08:00`, `weekdays 8am`, `weekends
+10:00`, `every Friday 17:00`, or any systemd `OnCalendar` expression. Once only:
+`in 20m`, `today 17:00`, `tomorrow 9am`, `at 2026-12-24 18:00`; such a task
+retires itself after it fires. Clock schedules catch up once after the machine
+was off. A task still running when its next firing arrives is skipped. A task
+file that cannot be read is skipped with a message, shown as `BROKEN` by `list`,
+and reports itself on the board when it fires.
+
+Tests: `bash time/tests.sh ./iac`, also run by `make ut`. They use a temp
+directory and a stub `systemctl`, so they never touch the user's timers. Timers stop at logout unless `loginctl enable-linger`
+is set. Without systemd, call `time_bridge.sh run <name>` from cron.
+
 ## Security -- the bridge is a trust boundary
 
 Within a room, iac is cooperative: anyone who can post is a full participant, and

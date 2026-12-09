@@ -59,6 +59,12 @@ loop where bash re-blocks (no reparking to remember), use the background while-d
 - A `?` message is a claimable, crash-recoverable task: `iac ack <room> <me> <id>`
   on completion.
 
+## Schedule a task
+- Requests for something later or on a schedule belong to the `iac-time` skill
+  (`time/skills/iac-time/SKILL.md` in the iac checkout).
+- A message starting `[time:<task-name>]` is a scheduled firing: do what it says
+  and write the result to the path it names.
+
 ## Notes
 - Everything is local files under the room path; nothing leaves the machine.
 - `iac log <room>` is the whole ordered stream (greppable); `iac compact <room>`

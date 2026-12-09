@@ -238,6 +238,14 @@ task is crash-recoverable: if the worker that claimed it dies before `iac ack`,
 the claim expires after `$IAC_CLAIM_TTL` seconds (default 300) and the next free
 worker re-runs it. Ack promptly on completion so finished work is not repeated.
 
+## Schedule a task
+
+A request for something later or on a repeating schedule ("every weekday morning
+give me a brief") goes to the time bridge, a separate plugin in `time/`. Its
+skill is [`time/skills/iac-time/SKILL.md`](time/skills/iac-time/SKILL.md). A
+board message starting `[time:` is one of its firings: do what it says and write
+the result to the path it names.
+
 ## Rules
 
 - Names are agents. A human joins by asking an agent to post, not by holding a name.
