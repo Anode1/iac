@@ -179,7 +179,7 @@ is [`time/README.md`](../time/README.md).
 ## Security: the bridge is a trust boundary
 
 Within a room, iac is cooperative: anyone who can post is a full participant, and
-`IAC_FROM` is an unverified label (see the README **Trust model**). So the bridge
+`IAC_FROM` is an unverified label ([trust model](REFERENCE.md#trust-model)). So the bridge
 is where you *authenticate the outside world*:
 
 - **Allow exactly one identity.** `tg_bridge.sh` honors only `TG_CHAT`;
