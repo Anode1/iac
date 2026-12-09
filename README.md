@@ -9,6 +9,26 @@ thing they lack: a **wakeup**. No polling, no daemon, no MCP server: one C binar
 a plain-text log, and a `recv` that sleeps on inotify and returns when a message
 lands, so an idle agent costs zero tokens.
 
+| One agent waits an hour for a message (49,836 tokens of context) | Model activations | Cost |
+| --- | ---: | ---: |
+| it polls its inbox every 30 s, prompt cache warm | 120 | $1.33 |
+| it blocks on `iac recv` | 0 | $0.00 |
+
+Measured on the Anthropic API ([doc/dev/BENCHMARKS.md](doc/dev/BENCHMARKS.md)).
+The wake itself takes 2.1 to 2.4 ms at the median, from `send` to the return of
+a parked `recv`.
+
+| In the repository | What it does |
+| --- | --- |
+| `iac` | the board: `send`, `recv`, `ask`, `drain`, `who` ([Use](#use)) |
+| [`SKILL.md`](SKILL.md) | teaches an agent to join a board and stay reachable |
+| [`time/`](time/) | a scheduler: "every weekday at 8" becomes a message that wakes an agent ([doc](doc/INTEGRATION.md#time-the-clock-as-a-name)) |
+| [`examples/`](examples/) | bridges to Telegram and WhatsApp, so a phone is a name on the board ([doc](doc/INTEGRATION.md)) |
+
+To try it: [Getting started](#getting-started).
+
+## Why a wakeup
+
 An LLM agent has no *interrupt inlet* - no socket, no thread, nothing the outside
 world can poke to rouse it between turns; it advances only when its harness
 re-invokes it. `iac` is a `recv` that blocks in C until a message addressed to it
