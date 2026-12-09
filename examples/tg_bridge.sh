@@ -30,7 +30,8 @@
 #   TG_OFFLINE  optional command run when TARGET is not online, with your message
 #               in $TG_MSG; what it prints is sent back to you. With it the phone
 #               works with no agent parked on the board, e.g.
-#                 TG_OFFLINE='claude -p "$TG_MSG" --allowedTools Read'
+#                 TG_OFFLINE='printf %s "$TG_MSG" | claude -p --allowedTools Read'
+#               (on stdin, so a text that starts with "-" is not read as an option)
 #               Whoever can write to your chat can then run that agent: grant it
 #               only what you would let a text message do.
 #   IAC         the iac binary (default: iac)
@@ -50,6 +51,9 @@ HUMAN=${HUMAN:-phone}
 TARGET=${TARGET:-hub}
 : "${TG_TOKEN:?set TG_TOKEN (from @BotFather), in the environment or in $CONF}"
 API="${TG_API:-https://api.telegram.org}/bot$TG_TOKEN"
+# The token is part of the URL, so the URL reaches curl through a file descriptor
+# and never appears in the process list.
+api() { local method=$1; shift; curl -sS -K <(printf 'url = "%s"\n' "$API/$method") "$@"; }
 MAXLEN=4000                                 # Telegram refuses a message over 4096 characters
 
 # stdin: a getUpdates reply. stdout: one line per text message, "update_id<TAB>chat_id<TAB>base64(text)".
@@ -60,14 +64,15 @@ try: d = json.load(sys.stdin)
 except Exception: sys.exit(0)
 for u in d.get("result", []):
     m = u.get("message") or {}
-    print("%s\t%s\t%s" % (u.get("update_id", ""), (m.get("chat") or {}).get("id", ""),
-                          base64.b64encode((m.get("text") or "").encode()).decode()))'
+    i, c, t = u.get("update_id"), (m.get("chat") or {}).get("id"), m.get("text") or ""
+    if type(i) is int and i >= 0 and type(c) is int and isinstance(t, str):   # numbers only: bash does arithmetic on the id
+        print("%d\t%d\t%s" % (i, c, base64.b64encode(t.encode()).decode()))'
 }
 
 tg_ok() { python3 -c 'import sys, json; sys.exit(0 if json.load(sys.stdin).get("ok") else 1)' 2>/dev/null; }
 
 if [ "${1:-}" = chat-id ]; then             # who has written to the bot: pick your own line
-    curl -sS "$API/getUpdates" | python3 -c '
+    api getUpdates | python3 -c '
 import sys, json
 seen = {}
 for u in json.load(sys.stdin).get("result", []):
@@ -80,19 +85,22 @@ fi
 
 : "${TG_CHAT:?set TG_CHAT (your chat id: run this script with the argument chat-id)}"
 : "${IAC_ROOM:?set IAC_ROOM (the board directory)}"
-curl -sS "$API/getMe" | tg_ok || { echo "tg-bridge: Telegram refused the token (check TG_TOKEN)" >&2; exit 2; }
+api getMe | tg_ok || { echo "tg-bridge: Telegram refused the token (check TG_TOKEN)" >&2; exit 2; }
 
 tg_send() {                                 # $1 = text -> your chat, in pieces Telegram accepts
     local text=$1
     while [ -n "$text" ]; do
-        curl -sS -X POST "$API/sendMessage" --data-urlencode "chat_id=$TG_CHAT" \
-            --data-urlencode "text=${text:0:MAXLEN}" >/dev/null || true
+        printf '%s' "${text:0:MAXLEN}" | api sendMessage --data-urlencode "chat_id=$TG_CHAT" \
+            --data-urlencode text@- >/dev/null || true
         text=${text:MAXLEN}
     done
 }
 
 online() { [ "$("$IAC" who "$IAC_ROOM" 2>/dev/null | awk -v n="$1" '$1==n{print $2}')" = online ]; }
 
+# A name new to the board starts at the end of the log: what was posted before
+# the bridge first ran is not sent to the phone.
+[ -e "$IAC_ROOM/$HUMAN.cur" ] || "$IAC" join "$IAC_ROOM" "$HUMAN" >/dev/null
 ERR=$(mktemp)
 trap 'rm -f "$ERR"; kill 0' EXIT INT TERM   # take the egress child down with us
 
@@ -116,11 +124,13 @@ OFF=$IAC_ROOM/tg.$HUMAN.offset
 mkdir -p "$IAC_ROOM"
 offset=$(cat "$OFF" 2>/dev/null || echo 0)
 case $offset in ''|*[!0-9]*) offset=0 ;; esac
+wait=5                                      # seconds before the next try after a refusal; doubles up to 300
 while :; do
-    resp=$(curl -sS "$API/getUpdates?offset=$offset&timeout=25&allowed_updates=%5B%22message%22%5D") \
-        || { sleep 2; continue; }
+    resp=$(api "getUpdates?offset=$offset&timeout=25&allowed_updates=%5B%22message%22%5D") \
+        && printf '%s' "$resp" | tg_ok || { sleep "$wait"; wait=$((wait < 300 ? wait * 2 : 300)); continue; }
+    wait=5
     while IFS=$'\t' read -r id chat text64; do
-        [ -n "$id" ] || continue
+        case $id in ''|*[!0-9]*) continue ;; esac
         offset=$((id + 1))
         [ "$chat" = "$TG_CHAT" ] || { echo "$offset" >"$OFF"; continue; }   # ignore anyone but you
         text=$(printf '%s' "$text64" | base64 -d 2>/dev/null) || continue

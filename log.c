@@ -210,8 +210,14 @@ static long resync(roomlog *l, long off, int old)
         if (fgets(line, sizeof line, l->f) == NULL) return l->end;
         got = ftell(l->f) - log_phys(l, pos);
         if (got <= 0) return l->end;
+        if (line[got - 1] != '\n') {
+            /* The last line has no end yet: a header a sender is writing, or
+             * left by a killed one. The next sender cuts it there, so a cursor
+             * must not be put past its start. */
+            if (pos + got >= l->end) return pos;
+            pos += got; continue;                      /* mid-line: keep going to its end */
+        }
         pos += got;
-        if (line[got - 1] != '\n') continue;           /* mid-line: keep going to its end */
         k = log_frame(l, pos, from, to, &epoch, &len, &next);
         if (l->checked && k != FRAME_BAD) return pos;  /* whole, or still being appended */
         if (old && k == FRAME_OK && log_body_ok(l, len)) return pos;
@@ -219,6 +225,15 @@ static long resync(roomlog *l, long off, int old)
 }
 
 long log_resync(roomlog *l, long off) { return resync(l, off, !summed_room(l)); }
+
+/* Has the log changed size since it was opened? A sender may have cut a torn
+ * tail and appended: END is then not a frame boundary any more, and what looks
+ * like damage may be a frame still being written. */
+int log_stale(const roomlog *l)
+{
+    struct stat st;
+    return fstat(fileno(l->f), &st) != 0 || (long)st.st_size - l->hlen + l->base != l->end;
+}
 
 /* Walk whole frames from FROM (a frame boundary) and return where the next
  * append belongs. An unfinished frame at the tail is the one thing to cut:
@@ -235,7 +250,7 @@ static long boundary(roomlog *l, long from)
         if (k == FRAME_OK && log_body_ok(l, len)) { pos = next; continue; }
         if (k == FRAME_END && l->checked) return pos;  /* a sound header, a body cut short */
         next = resync(l, pos, 1);
-        if (next >= l->end) return k == FRAME_END ? pos : l->end;
+        if (next >= l->end || next <= pos) return k == FRAME_END ? pos : l->end;   /* nothing whole after it */
         pos = next;
     }
     return pos;

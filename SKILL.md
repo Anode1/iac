@@ -37,7 +37,8 @@ Will the participant need to be reachable after it finishes what it is doing now
     iac drain <room> <me>           # everything queued, without blocking
 
 - The message is on stdout; who sent it is on stderr.
-- Exit 0: a message, act on it. Exit 1: timed out, run the same `recv` again.
+- Exit 0: a message, act on it. Exit 1: timed out, run the same `recv` again;
+  each timeout you handle is one model call, so for a long wait use the loop below.
   Exit 2: an error, read it and fix the command. Exit 3 (`-e`): every other
   member has left.
 - Keep the timeout under your harness's limit for one tool call (about 600 s for

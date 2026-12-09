@@ -75,17 +75,36 @@ What then works:
 | reply to that mail | Only the text you wrote is posted: no subject, no quoted mail, no signature. |
 | a scheduled task is addressed to `mail`, or has `tell: mail` | The reminder, or the task's outcome, arrives as a mail ([`time/README.md`](../time/README.md)). |
 | a scheduled task has `--mail <address>` | Its result is sent through this bridge's settings; no other mailer is needed. |
-| mail with no agent parked, and `MAIL_OFFLINE` set | The command in `MAIL_OFFLINE` runs with your text in `$MAIL_MSG`, and what it prints is mailed back. |
+| mail with no agent parked, and `MAIL_OFFLINE` set | The command in `MAIL_OFFLINE` runs with your text in `$MAIL_MSG`, for at most 30 minutes, and what it prints is mailed back. |
 
-Who is obeyed: a mail whose sender is `MAIL_ME` and for which the receiving
-server's `Authentication-Results` header says `dmarc=pass`. A From line alone is
-trivial to forge. A refused mail stays unread in the mailbox and is named on the
-bridge's stderr. `MAIL_AUTH` changes the required text; `none` removes the test,
-which is safe only for a mailbox strangers cannot write to. Mail sent from the
-mailbox to itself may carry no such header: write from a second address.
+A From line is trivial to forge, so a mail is obeyed only when all of this holds:
+
+| Test | Stops |
+| --- | --- |
+| one From header, holding `MAIL_ME` and nothing else | a second address or header that one parser reads and another skips |
+| the first `Authentication-Results` header is signed `MAIL_AUTH` (default `mx.google.com`) and says `dmarc=pass` for `MAIL_ME`'s domain | a forged sender; a pass for the forger's own domain; the words planted in a comment or an address |
+| `MAIL_USER` is among the recipients, the Date is within a day, the Message-ID is new | a mail you once wrote to someone else, sent on to the bridge, once or many times |
+| no `Auto-Submitted`, `Precedence: bulk` or `X-Autoreply` | a vacation responder answering the bridge in a loop |
+| under 1 MiB, headers under 64 KiB | a mail built to exhaust the parser |
+
+A refused mail stays unread in the mailbox and is named on the bridge's stderr;
+a mail the parser cannot read is refused, it does not stop the bridge. For a
+server other than Gmail, set `MAIL_AUTH` to the name at the start of the
+`Authentication-Results` header it adds; `none` removes that test and is safe
+only for a mailbox strangers cannot write to. Mail sent from the mailbox to
+itself may carry no such header: write from a second address.
+
+Connections verify the server's certificate. The password is never sent over an
+unencrypted connection, except to `127.0.0.1`, which the tests use.
+
+What these tests rest on: the receiving server's DMARC verdict, and your own
+sending account. Whoever can send from your address can command the board.
+Point the bridge at an agent with only the tools you would give that address.
 
 A handled mail is marked read, and only unread mail is looked at, so a restart
-posts nothing twice. When the connection drops the bridge reconnects, after 5 s
+posts nothing twice. A name new to the board starts at the end of the log, so
+the board's history is not mailed, and at most 30 board messages are mailed in
+an hour (`MAIL_MAX`); the rest wait in the log and follow. When the connection drops the bridge reconnects, after 5 s
 at first and up to 10 minutes between tries.
 
 To keep it running across logins and reboots: `make service bridge=mail`
@@ -121,7 +140,7 @@ What then works:
 | text the bot | The message is posted to `hub` as `phone`. An agent parked there (`iac recv <room> hub`) wakes on it. |
 | an agent runs `iac send <room> phone "done: ..."` | It arrives in your chat, prefixed with the sender's name. |
 | a scheduled task is addressed to `phone`, or has `tell: phone` | The reminder, or the task's outcome, arrives in your chat ([`time/README.md`](../time/README.md)). |
-| text the bot with no agent parked, and `TG_OFFLINE` set | The command in `TG_OFFLINE` runs with your text in `$TG_MSG`, and what it prints is the reply: `TG_OFFLINE='claude -p "$TG_MSG" --allowedTools Read'`. |
+| text the bot with no agent parked, and `TG_OFFLINE` set | The command in `TG_OFFLINE` runs with your text in `$TG_MSG`, and what it prints is the reply: `TG_OFFLINE='printf %s "$TG_MSG" | claude -p --allowedTools Read'` (on stdin, so a text that starts with `-` is not read as an option). |
 
 The bridge listens to one chat, `TG_CHAT`, and drops everything else. A message
 over Telegram's 4096-character limit is sent in pieces. The id of the last
@@ -164,8 +183,7 @@ Within a room, iac is cooperative: anyone who can post is a full participant, an
 is where you *authenticate the outside world*:
 
 - **Allow exactly one identity.** `tg_bridge.sh` honors only `TG_CHAT`;
-  `mail_bridge.py` honors only `MAIL_ME`, and only when the receiving server
-  vouches for the sender. Do the equivalent for any channel (verify the sender
+  `mail_bridge.py` honors only `MAIL_ME`, under the tests in its section above. Do the equivalent for any channel (verify the sender
   or a webhook secret); otherwise anyone who reaches the bridge can drive your
   fleet.
 - **`TG_OFFLINE` and `MAIL_OFFLINE` hand that identity an agent.** Whoever passes

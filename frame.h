@@ -1,5 +1,5 @@
 /* iac -- frame primitives: name/spec validation, addressing, path builders, and
- * the per-reader cursor. A frame is <from>|<to>|<epoch>|<len>\n then the body.
+ * the per-reader cursor. The frame itself is read and written by log.c.
  * Copyright (c) 2026 Vasili Gavrilov. ISC License; see LICENSE. */
 #ifndef IAC_FRAME_H
 #define IAC_FRAME_H
@@ -16,5 +16,6 @@ int  p_ros(char *b, size_t n, const char *room, const char *me);
 
 long read_cursor(const char *path);
 int  write_cursor(const char *path, long c);    /* 0 on success; the old cursor survives a failure */
+int  cursor_lock(const char *path);             /* an fd holding the cursor's lock (close it to release), or -1 */
 
 #endif /* IAC_FRAME_H */

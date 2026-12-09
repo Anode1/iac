@@ -59,6 +59,7 @@ int  log_body_ok(roomlog *l, size_t len);
 
 /* The first frame with a sound, summed header after OFF, or l->end: the way past damage. */
 long log_resync(roomlog *l, long off);
+int  log_stale(const roomlog *l);   /* the log changed size since log_open: open it again before judging damage */
 
 /* Where the next frame may be appended: l->end for a sound log, less when the
  * tail is an unfinished frame that must be cut off first. Call under log_lock. */

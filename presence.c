@@ -95,7 +95,7 @@ int cmd_hold(const char *room, const char *me)
 /* Is the member whose roster file is ROSP online: does a live process hold its flock? */
 static int member_online(const char *rosp)
 {
-    int held = 0, fd = open(rosp, O_RDONLY);
+    int held = 0, fd = open(rosp, O_RDWR);        /* read-write: NFS refuses an exclusive lock on a read-only fd */
     if (fd < 0) return 0;
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) held = 1;   /* held elsewhere = alive */
     else flock(fd, LOCK_UN);

@@ -25,14 +25,24 @@ int cmd_log(const char *room, long tail)
     if (k != 0) return k;
     pos = l.base;
     if (tail > 0) {
-        while (log_frame(&l, pos, from, to, &epoch, &len, &next) == FRAME_OK) { total++; pos = next; }   /* pass 1: count */
-        pos = l.base;
-        for (total -= tail; total > 0 && log_frame(&l, pos, from, to, &epoch, &len, &next) == FRAME_OK; total--) pos = next;
+        /* two passes: count the frames, then walk to the first one wanted; a damaged stretch is stepped over */
+        for (k = 0; k < 2; k++) {
+            long seen = 0;
+            for (pos = l.base; (n = (size_t)log_frame(&l, pos, from, to, &epoch, &len, &next)) != FRAME_END; ) {
+                if (n == FRAME_BAD) { next = log_resync(&l, pos); if (next <= pos) break; pos = next; continue; }
+                if (k == 1 && seen >= total - tail) break;
+                seen++; pos = next;
+            }
+            if (k == 0) total = seen;
+        }
     }
+    k = 0;
     if (fseek(l.f, log_phys(&l, pos), SEEK_SET) == 0)
-        while ((n = fread(buf, 1, sizeof buf, l.f)) > 0) fwrite(buf, 1, n, stdout);
+        while (k == 0 && (n = fread(buf, 1, sizeof buf, l.f)) > 0)
+            if (fwrite(buf, 1, n, stdout) != n) k = die("cannot write the log to stdout");
+    if (k == 0 && fflush(stdout) != 0) k = die("cannot write the log to stdout");
     log_close(&l);
-    return 0;
+    return k;
 }
 
 static int exists(const char *room, const char *sub, const char *name)
@@ -121,6 +131,7 @@ int cmd_compact(const char *room)
     size_t len, n;
     roomlog l;
     FILE *out;
+    struct stat st;
     int fd, k, ok;
 
     if (p_log(logp, sizeof logp, room) || snprintf(tmp, sizeof tmp, "%s.new", logp) >= (int)sizeof tmp) return die_path();
@@ -160,6 +171,7 @@ int cmd_compact(const char *room)
 
     /* the new log: its base line, then every byte from KEEP on */
     out = fopen(tmp, "w");
+    if (out != NULL && fstat(fileno(l.f), &st) == 0) fchmod(fileno(out), st.st_mode & 0777);   /* the mode the log had */
     ok = out != NULL && fprintf(out, "#base %ld %08lx\n", keep, base_sum(keep)) > 0 &&
          fseek(l.f, log_phys(&l, keep), SEEK_SET) == 0;
     while (ok && (n = fread(buf, 1, sizeof buf, l.f)) > 0) ok = fwrite(buf, 1, n, out) == n;

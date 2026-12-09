@@ -5,6 +5,9 @@
 #include "log.h"
 
 #include <stdio.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
@@ -86,14 +89,29 @@ long read_cursor(const char *path)
  * the old cursor in place: never an empty file that reads back as 0. */
 int write_cursor(const char *path, long c)
 {
-    char tmp[4200], num[32];
-    FILE *f;
-    int k = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    char tmp[4200], num[32], line[64];
+    int fd, n, k = snprintf(tmp, sizeof tmp, "%s.%ld.tmp", path, (long)getpid());   /* one temp file per writer */
     if (k <= 0 || (size_t)k >= sizeof tmp) return -1;
-    f = fopen(tmp, "w");
-    if (f == NULL) return -1;
     snprintf(num, sizeof num, "%ld", c);
-    k = fprintf(f, "%s %08lx\n", num, log_sum(0, num, strlen(num)));
-    if (fclose(f) != 0 || k < 0 || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    n = snprintf(line, sizeof line, "%s %08lx\n", num, log_sum(0, num, strlen(num)));
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    k = write(fd, line, (size_t)n) == n;
+    if (close(fd) != 0 || !k || rename(tmp, path) != 0) { unlink(tmp); return -1; }
     return 0;
+}
+
+/* Lock NAME's cursor for one read-deliver-write pass, so two readers on one
+ * name (a parked recv and a drain) take turns and neither delivers what the
+ * other just did. The lock is on <cursor>.lock, a file that is never replaced;
+ * the cursor itself is, at every write. -1 if no lock is to be had: the caller
+ * reads without one. */
+int cursor_lock(const char *path)
+{
+    char lockp[4200];
+    int fd, k = snprintf(lockp, sizeof lockp, "%s.lock", path);
+    if (k <= 0 || (size_t)k >= sizeof lockp) return -1;
+    fd = open(lockp, O_RDWR | O_CREAT, 0600);
+    if (fd >= 0 && flock(fd, LOCK_EX) != 0) { close(fd); fd = -1; }
+    return fd;
 }

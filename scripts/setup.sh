@@ -21,11 +21,14 @@ mkdir -p "$bin" "$room"
 room=$(cd "$room" && pwd)
 
 ln -sfn "$root/iac" "$bin/iac"
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }     # a path as one single-quoted shell word
 cat >"$bin/sched" <<SCHED
 #!/bin/sh
 # sched: the iac scheduler with this user's board. Written by scripts/setup.sh.
-export IAC_ROOM="\${IAC_ROOM:-$room}" IAC="\${IAC:-$root/iac}" TIME_CMD=sched
-exec "$root/time/time_bridge.sh" "\$@"
+[ -n "\${IAC_ROOM:-}" ] || IAC_ROOM=$(sq "$room")
+[ -n "\${IAC:-}" ] || IAC=$(sq "$root/iac")
+export IAC_ROOM IAC TIME_CMD=sched
+exec $(sq "$root/time/time_bridge.sh") "\$@"
 SCHED
 chmod +x "$bin/sched"
 echo "linked  $bin/iac"

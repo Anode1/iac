@@ -12,7 +12,7 @@
  *
  * The wait happens here in C, so a parked recv is one process asleep and returns
  * once, on delivery -- one wakeup per message, not per poll. No daemon, no
- * sockets, no deps. Frame: <from>|<to>|<epoch>|<len>\n then <len> body bytes then \n.
+ * sockets, no deps. Frame: <from>|<to>|<epoch>|<len>|<sum>\n, <len> body bytes, \n (log.h).
  *
  * main.c holds argv and dispatches; each verb lives in its own module.
  * Copyright (c) 2026 Vasili Gavrilov. ISC License; see LICENSE.
@@ -25,6 +25,8 @@
 #include "frame.h"
 #include "common.h"
 
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +121,7 @@ static void usage(FILE *out)
 int main(int argc, char **argv)
 {
     const char *cmd;
+    signal(SIGPIPE, SIG_IGN);       /* a closed stdout is a failed write and exit 2, not a silent death */
     if (argc >= 2 && (strcmp(argv[1], "help") == 0 || strcmp(argv[1], "-h") == 0 ||
                       strcmp(argv[1], "--help") == 0)) { usage(stdout); return 0; }
     if (argc < 3) { usage(stderr); return 2; }
@@ -137,8 +140,13 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "ack") == 0) {
         if (argc != 5 || !ok_name(argv[3])) return die("usage: iac ack <room> <me> <id>");
-        if (num(argv[4]) < 0) return die("the claim id is the number recv printed after \"claim\"");
-        return room_ok(argv[2], 0) ? 2 : cmd_ack(argv[2], argv[3], num(argv[4]));
+        char *end;
+        long id;
+        errno = 0;
+        id = strtol(argv[4], &end, 10);                /* a log offset: not capped as the counts are */
+        if (argv[4][0] < '0' || argv[4][0] > '9' || *end != '\0' || errno == ERANGE)
+            return die("the claim id is the number recv printed after \"claim\"");
+        return room_ok(argv[2], 0) ? 2 : cmd_ack(argv[2], argv[3], id);
     }
     if (strcmp(cmd, "join") == 0) {
         if (argc != 4 || !ok_name(argv[3])) return die("usage: iac join <room> <me>");

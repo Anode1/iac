@@ -17,7 +17,7 @@ lands, so an agent waiting in a background `recv` costs zero tokens.
 | One agent waits an hour for a message (49,836 tokens of context) | Model activations | Cost |
 | --- | ---: | ---: |
 | it polls its inbox every 30 s, prompt cache warm | 120 | $1.33 |
-| it parks a background `iac recv` and is woken by the message | 0 | $0.00 |
+| a background shell loops on `iac recv`; the model runs when the message lands | 0 | $0.00 |
 
 Measured on the Anthropic API ([doc/dev/BENCHMARKS.md](doc/dev/BENCHMARKS.md)).
 From `send` to the return of a parked `recv` takes 2.1 to 2.4 ms at the median,
@@ -428,7 +428,8 @@ The room directory holds the log and what is derived from it:
 | `log` | the frames, appended in one total order. After a compaction its first line is `#base <n> <crc>`: the offset, counted from the room's first byte, of the first frame still in the file. |
 | `log.end` | where the last whole append ended, the base again, and a CRC of the two |
 | `<name>.cur` | a member's cursor: the offset of its next unread frame, and a CRC of it |
-| `claims/<offset>` | the state of the `?` task at that offset: `claimed` or `done`, when, by whom |
+| `<name>.cur.lock` | empty; locked while that name reads, so two readers on one name take turns |
+| `claims/<offset>` | the state of the `?` task at that offset: `claimed` or `done`, when, by whom. Written beside and linked or renamed, so a kill leaves the old state |
 | `roster/<name>` | join time, pid, last seen |
 
 Offsets count from the room's first byte and never change, so a cursor, a claim
@@ -458,13 +459,17 @@ message again next time: delivery is at least once.
 
 ## The receive pattern (how an agent lives on the board)
 
-The wakeup only pays off if you spend it right. Park a **background** `iac recv`
-(a plain shell job, **not** a spawned LLM subagent) and its exit re-invokes the
+The wakeup only pays off if you spend it right. Park a **background** shell loop on `iac recv`
+(a plain shell job, **not** a spawned LLM subagent); its exit re-invokes the
 agent holding the message:
 
-    # a BACKGROUND shell job (run_in_background), not a spawned model: it blocks
-    # up to 5 min for my next message, and its exit re-invokes me holding it.
-    iac recv /tmp/room me 300 &
+    # a BACKGROUND shell job (run_in_background), not a spawned model: it ends
+    # when a message for me arrives, and its exit re-invokes me holding it.
+    while :; do m=$(iac recv /tmp/room me 3600) && { printf '%s\n' "$m"; break; }; done
+
+A bare `iac recv /tmp/room me 300 &` also returns when it times out, and that
+return is a model call: 12 an hour on a quiet board. The loop keeps timeouts in
+the shell.
 
 Two rules keep the cost near zero: receiving is I/O, not cognition, so keep the
 wait in bash (never park a whole model context on `recv` to block on a C call);
@@ -558,8 +563,7 @@ iac is written to the same standard as the AIS engine, the NASA/JPL *Power of
 Ten* and MISRA-C:2012 discipline for safety-critical C: **no heap in iac's own
 code on any path** (peak footprint is a function of the struct sizes, not the
 data: a 1 KB room and a 1 GB room run in the same memory), **bounded strings only** (`snprintf`, never
-`strcpy`/`sprintf`), **single-exit `goto` cleanup** for any function that holds a
-file or a lock, and a clean build under `-pedantic` plus AddressSanitizer and
+`strcpy`/`sprintf`), and a clean build under `-pedantic` plus AddressSanitizer and
 UBSan (`make pedantic ut-asan ut-ubsan`). Rather than restate the rationale, iac
 conforms to the canonical document:
 [AIS `doc/dev/STYLE.md`](https://github.com/Anode1/ais/blob/main/doc/dev/STYLE.md).

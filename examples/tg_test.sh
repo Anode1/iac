@@ -39,7 +39,7 @@ class H(BaseHTTPRequestHandler):
             while True:
                 try: ups = [json.loads(l) for l in open(d + '/updates') if l.strip()]
                 except FileNotFoundError: ups = []
-                ups = [x for x in ups if x['update_id'] >= off]
+                ups = [x for x in ups if x.get('seq', x['update_id']) >= off]
                 if ups or time.time() > end: return self.reply({"ok": True, "result": ups})
                 time.sleep(0.05)
         if method == 'sendMessage':
@@ -77,6 +77,7 @@ out=$(TG_TOKEN=bad bash "$HERE/tg_bridge.sh" 2>&1); okeq "bad token: exit 2" 2 $
 phone 42 "hello fleet"
 ok "chat-id: prints the chat" "42" "$(TG_TOKEN=good bash "$HERE/tg_bridge.sh" chat-id)"
 
+IAC_FROM=old "$IAC" send "$IAC_ROOM" '*' -- "old broadcast"       # history from before the bridge existed
 "$IAC" join "$IAC_ROOM" hub
 TG_TOKEN=good setsid bash "$HERE/tg_bridge.sh" 2>"$T/bridge.err" & pids="$pids $!"
 
@@ -96,7 +97,7 @@ until_sent "done: 42 files"; ok "board -> phone: delivered to the chat, sender s
 IAC_FROM=time "$IAC" send "$IAC_ROOM" phone -- "[time:call] Call the bank."
 until_sent "Call the bank"; ok "a bracketed sender is not doubled" "42|[time:call] Call the bank." "$(sent)"
 # a message longer than Telegram accepts goes out in pieces
-: >"$T/sent"; head -c 9000 /dev/zero | tr '\0' x | IAC_FROM=hub "$IAC" send "$IAC_ROOM" phone
+cat "$T/sent" >>"$T/allsent"; : >"$T/sent"; head -c 9000 /dev/zero | tr '\0' x | IAC_FROM=hub "$IAC" send "$IAC_ROOM" phone
 for i in $(seq 60); do [ "$(sent | wc -l)" -ge 3 ] && break; sleep 0.1; done
 okeq "a 9000-character message: three pieces" 3 "$(sent | wc -l | tr -d ' ')"
 okeq "no piece over 4096 characters" 0 "$(sent | awk -F'|' 'length($2) > 4096' | wc -l | tr -d ' ')"
@@ -108,12 +109,25 @@ until_sent "Stand up and stretch"; ok "scheduler -> phone" "[time:stretch] Stand
 
 # with TG_OFFLINE and nobody holding TARGET, the command answers the phone
 for p in $pids; do :; done; kill -TERM -- "-$p" 2>/dev/null; sleep 0.3
-: >"$T/sent"
+cat "$T/sent" >>"$T/allsent"; : >"$T/sent"
 TG_TOKEN=good TARGET=nobody TG_OFFLINE='echo "you said: $TG_MSG"' setsid bash "$HERE/tg_bridge.sh" 2>/dev/null & pids="$pids $!"
 phone 42 "are you there"
 until_sent "you said: are you there"; ok "offline command: its output is the reply" "42|you said: are you there" "$(sent)"
 # a restarted bridge continues after the last message it handled
 no "restart: earlier messages are not posted again" "hello fleet" "$(sent)"
+
+# what was on the board before the bridge first ran never reached the phone
+no "history is not sent to the phone" "old broadcast" "$(cat "$T/allsent")"
+
+# an update whose id is not a number is dropped: bash would evaluate it
+n=$((n+1)); cat >>"$T/updates" <<EOF
+{"seq": $n, "update_id": "offset[\$(touch $T/pwned)]", "message": {"chat": {"id": 42}, "text": "x"}}
+EOF
+phone 42 "after the bad id"
+until_sent "you said: after the bad id"; ok "a non-numeric update id is skipped, the next message is handled" "you said: after the bad id" "$(sent)"
+okeq "the id was not evaluated" no "$([ -e "$T/pwned" ] && echo yes || echo no)"
+# the token is not in the process list while the bridge waits
+no "the token is not visible in ps" "botgood" "$(ps -eo args | grep '[c]url')"
 
 echo "---- $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

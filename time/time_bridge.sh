@@ -241,6 +241,9 @@ record() { printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$name" "$
 
 mail_result() {                                  # $1 = subject suffix
     [ -n "$mail" ] && [ -s "$res" ] || return 0
+    case $mail in -*|*[!A-Za-z0-9@._+-]*)            # an address, never an option for the mailer
+        echo "(mail not sent: not an address: $mail)" >>"$res"; echo "time_bridge: $name: not a mail address: $mail" >&2; return 0 ;;
+    esac
     $MAILER -s "[time:$name] $1" "$mail" <"$res" && return 0
     echo "(mail to $mail failed)" >>"$res"
     echo "time_bridge: $name: mail to $mail failed" >&2

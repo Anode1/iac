@@ -346,6 +346,14 @@ ok "unit quoting" 'a\"b\\c%%d' "$(cat "$T/u2/iac-time@.service")"
 mkdir -p "$T/u3"; : >"$T/mailconf"
 (unset TIME_MAILER; MAIL_CONF=$T/mailconf IAC_TIME_UNITS=$T/u3 "$TB" install >/dev/null 2>&1)
 ok "mailer: the configured mail bridge is the default" "examples/mail_bridge.py" "$(cat "$T/u3/iac-time@.service")"
+# the scheduler wrapper written by setup keeps a room path with shell characters as one word
+mkdir -p "$T/h1/.local/bin" "$T/ro\$(touch $T/PWNED)'om"
+HOME=$T/h1 sh "$(dirname "$TB")/../scripts/setup.sh" "$T/ro\$(touch $T/PWNED)'om" >/dev/null 2>&1
+out=$(env -u IAC_ROOM IAC_TASKS=$T/none "$T/h1/.local/bin/sched" list 2>&1)
+okeq "setup: a room path is not evaluated by the wrapper" no "$([ -e "$T/PWNED" ] && echo yes || echo no)"; ok "setup: the wrapper works" "no tasks" "$out"
+# a mail field that would be an option for the mailer is not passed to it
+printf 'when: hourly\nto: nobody\noffline: echo hi\nmail: -oProxyCommand=x\n\nm\n' >"$IAC_TASKS/optmail.task"
+"$TB" run optmail >/dev/null 2>"$T/err"; ok "mail field that is an option: refused" "not a mail address" "$(cat "$T/err")"; rm -f "$IAC_TASKS/optmail.task"
 # with no tasks list says so
 okeq "empty list" "no tasks in $T/none" "$(IAC_TASKS=$T/none "$TB" list)"
 reset

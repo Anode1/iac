@@ -687,6 +687,51 @@ int main(void)
     sh("R=%s; mkdir -p $R; for i in 1 2 3 4; do printf 'old|bob|1700000000|2\\nm%%s\\n' $i; done >$R/log; printf '####' | dd of=$R/log bs=1 seek=0 conv=notrunc 2>/dev/null", room);
     IS("m2\nm3\nm4\n", sh("./iac drain %s bob 2>/dev/null", room), "old room: damage in one frame leaves the rest");
 
+    /* 77. damage over a body's last byte and its closing newline costs that frame only: the sound header says where the next begins */
+    snprintf(room, sizeof room, "%s/r77", base);
+    sh("R=%s; for m in one two three; do IAC_FROM=a ./iac send $R bob $m; done; printf XX | dd of=$R/log bs=1 seek=$(( $(head -1 $R/log | wc -c) + 2 )) conv=notrunc 2>/dev/null", room);
+    IS("two\nthree\n", sh("./iac drain %s bob 2>/dev/null", room), "damaged body and newline: the next frame is delivered");
+    /* 78. a damaged last frame with a killed sender's partial header after it: the cursor stops before that header, so the frame written over it is read */
+    snprintf(room, sizeof room, "%s/r78", base);
+    sh("R=%s; IAC_FROM=a ./iac send $R bob one; s=$(wc -c <$R/log); IAC_FROM=a ./iac send $R bob two; printf X | dd of=$R/log bs=1 seek=$((s+1)) conv=notrunc 2>/dev/null; printf 'a|bob|17968' >>$R/log; ./iac drain $R bob >/dev/null 2>&1; IAC_FROM=a ./iac send $R bob three 2>/dev/null", room);
+    IS("three\n", sh("./iac drain %s bob 2>/dev/null", room), "partial header after damage: the next send is not skipped");
+    /* 79. an empty claim file (a claim cut short by a kill) is not a finished task: it expires and the task is run */
+    snprintf(room, sizeof room, "%s/r79", base);
+    sh("R=%s; ./iac join $R w; IAC_FROM=a ./iac send $R '?' job; mkdir -p $R/claims; : >$R/claims/0; touch -d '1 minute ago' $R/claims/0", room);
+    IS("job", sh("IAC_CLAIM_TTL=1 ./iac recv %s w 3 2>/dev/null", room), "empty claim file: the task is re-run after the TTL");
+    IS("0\n", sh("./iac ack %s w 0 >/dev/null 2>&1; echo $?", room), "and can then be acked");
+    /* 80. a claim id is a log offset and may pass 2^31 */
+    snprintf(room, sizeof room, "%s/r80", base);
+    sh("R=%s; mkdir -p $R; printf '#base 3000000000 eb55c3f5\\n' >$R/log; ./iac join $R w; IAC_FROM=a ./iac send $R '?' job; ./iac recv $R w 0 >/dev/null 2>&1", room);
+    IS("0\n", sh("./iac ack %s w 3000000000 >/dev/null 2>&1; echo $?", room), "ack of a claim id above 2^31");
+    /* 81. two readers on one name take turns: every message once, no cursor error */
+    snprintf(room, sizeof room, "%s/r81", base);
+    sh("R=%s; ./iac join $R bob; (for i in $(seq 200); do IAC_FROM=a ./iac send $R bob m$i; done) & "
+       "for r in 1 2; do (for i in $(seq 150); do ./iac drain $R bob; done >$R.out$r 2>$R.err$r) & done; wait; ./iac drain $R bob >>$R.out1 2>>$R.err1", room);
+    IS("200 200 0\n", sh("R=%s; echo $(cat $R.out1 $R.out2 | wc -l) $(cat $R.out1 $R.out2 | sort -u | wc -l) $(cat $R.err1 $R.err2 | grep -c cursor)", room), "two readers, one name: 200 delivered, 200 distinct, no cursor error");
+    /* 82. an absurd IAC_CLAIM_TTL is bounded: a held claim does not make recv spin */
+    snprintf(room, sizeof room, "%s/r82", base);
+    sh("R=%s; ./iac join $R w; ./iac join $R w2; IAC_FROM=a ./iac send $R '?' job; ./iac recv $R w 0 >/dev/null 2>&1", room);
+    IS("idle\n", sh("TIMEFORMAT=%%U; t=$( { time IAC_CLAIM_TTL=10000000000000000 ./iac recv %s w2 1 >/dev/null 2>&1; } 2>&1 ); awk -v t=$t 'BEGIN{print (t < 0.3) ? \"idle\" : \"spun \" t}'", room), "huge claim TTL: recv waits without spinning");
+    /* 83. a "?" task that cannot be written to stdout is given back: exit 2, and the next recv gets it */
+    snprintf(room, sizeof room, "%s/r83", base);
+    sh("R=%s; ./iac join $R w; IAC_FROM=a ./iac send $R '?' job", room);
+    IS("2\n", sh("./iac recv %s w 0 >/dev/full 2>/dev/null; echo $?", room), "task to a full stdout: exit 2");
+    IS("job", sh("./iac recv %s w 2 2>/dev/null", room), "the task is delivered to the next recv");
+    /* 84. a closed pipe is a failed write and exit 2, not death by SIGPIPE */
+    snprintf(room, sizeof room, "%s/r84", base);
+    sh("R=%s; IAC_FROM=a ./iac send $R bob hello; { sleep 0.3; ./iac recv $R bob 0 2>/dev/null; echo $? >$R.rc; } | true", room);
+    IS("2\n", sh("cat %s.rc", room), "recv into a closed pipe: exit 2");
+    IS("hello", sh("./iac recv %s bob 0 2>/dev/null", room), "and the message stays unread");
+    /* 85. compaction and cursor writes keep the room private whatever the umask */
+    snprintf(room, sizeof room, "%s/r85", base);
+    sh("R=%s; umask 002; ./iac join $R bob; for i in 1 2 3; do IAC_FROM=a ./iac send $R bob m$i; done; ./iac drain $R bob >/dev/null 2>&1; ./iac compact $R >/dev/null", room);
+    IS("600 600\n", sh("stat -c %%a %s/log %s/bob.cur | tr '\\n' ' ' | sed 's/ $/\\n/'", room, room), "after compact under umask 002: log and cursor are 0600");
+    /* 86. log -n counts frames past a damaged one */
+    snprintf(room, sizeof room, "%s/r86", base);
+    sh("R=%s; for m in one two three; do IAC_FROM=a ./iac send $R bob $m; done; printf X | dd of=$R/log bs=1 seek=1 conv=notrunc 2>/dev/null", room);
+    IS("1\n", sh("./iac log %s -n 1 2>/dev/null | grep -c -e two -e three", room), "log -n 1 after a damaged frame: the last frame only");
+
     snprintf(cmd, sizeof cmd, "rm -rf %s", base); if (system(cmd)) {}
     printf("%s\n", fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;

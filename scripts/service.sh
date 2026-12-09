@@ -23,6 +23,10 @@ name=iac-$1
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/iac/$1
 units=${IAC_UNITS:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
 sc() { ${IAC_SYSTEMCTL:-systemctl --user} "$@"; }
+# A value inside a quoted systemd string: backslash and quote escaped, % doubled;
+# in ExecStart a $ is doubled too.
+esc()  { printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g'; }
+escx() { esc "$1" | sed 's/\$/$$/g'; }
 
 if [ "${2:-}" = remove ]; then
     sc disable --now "$name.service" 2>/dev/null || true
@@ -42,8 +46,8 @@ Description=iac $1 bridge
 After=network-online.target
 
 [Service]
-Environment="PATH=$PATH" "IAC=$root/iac"
-ExecStart="$prog"
+Environment="PATH=$(esc "$PATH")" "IAC=$(esc "$root/iac")"
+ExecStart="$(escx "$prog")"
 Restart=always
 RestartSec=30
 
