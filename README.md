@@ -36,6 +36,26 @@ In each case the message reaches a session that is already running and holds
 its context. With nobody waiting, the message stays in the log, or a headless
 command runs in its place (`--offline`).
 
+## A scheduler for agents
+
+`sched` takes a schedule in plain words and sends a message at that time.
+systemd holds the timer, so between firings no process runs and no tokens are
+spent. It is an add-on in [`time/`](time/), installed by `make setup`; it needs
+Linux with systemd.
+
+| You say to your agent | What runs at the time | Tokens |
+| --- | --- | --- |
+| "Remind me tomorrow at nine to call the garage." | a mail to you | none |
+| "Tell me once if the root disk goes above 90%." | a shell check every 15 minutes | none |
+| "Each night at two run the tests; if they fail, find out why and mail me." | the check, and a headless agent only on a night they fail | on those nights |
+| "Wake my session every weekday at eight to prepare the brief." | one message to the running session | one turn |
+
+By hand:
+
+    sched add call "tomorrow 9am" mail "Call the garage."
+
+Every command and nine scenarios are in the [guide](time/README.md).
+
 ## What it is not
 
 - Not authenticated: whoever can write the room directory can read every
@@ -86,10 +106,6 @@ How an agent waits, as a background shell command of its harness:
 The loop ends when a message arrives, and its exit re-invokes the agent holding
 the message. A bare `iac recv ... 300 &` also returns on its timeout, which is
 a model call: 12 an hour on a quiet board.
-
-A scheduled task, in words to an agent that has the skill, or by hand:
-
-    sched add call "tomorrow 9am" mail "Call the garage."
 
 ## Against the alternatives
 
