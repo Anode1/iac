@@ -182,5 +182,19 @@ until_sent "you said: are you there"; ok "offline command: its output is the rep
 # a restarted bridge does not handle again what the last run marked read
 okeq "restart: earlier mails are not handled again" $((before + 1)) "$(sent | wc -l | tr -d ' ')"
 
+# the service script writes a unit that starts the bridge with the built iac, and takes it out again
+printf '#!/bin/sh\necho "$*" >>"%s/sc.log"\n' "$T" >"$T/systemctl"; chmod +x "$T/systemctl"
+svc() { XDG_CONFIG_HOME=$T/cfg IAC_UNITS=$T/units IAC_SYSTEMCTL=$T/systemctl sh "$HERE/../scripts/service.sh" "$@" 2>&1; }
+out=$(svc mail); okeq "service: refused without the settings file" 1 $?; ok "service: names the file" "$T/cfg/iac/mail first" "$out"
+mkdir -p "$T/cfg/iac"; : >"$T/cfg/iac/mail"
+out=$(svc mail); okeq "service: installed" 0 $?
+unit=$(cat "$T/units/iac-mail.service" 2>/dev/null)
+ok "service: runs the bridge" "ExecStart=\"$bridge\"" "$unit"; ok "service: with the built iac" "\"IAC=$IAC\"" "$unit"
+ok "service: restarts it" "Restart=always" "$unit"; ok "service: starts at login" "WantedBy=default.target" "$unit"
+ok "service: enabled" "enable iac-mail.service" "$(cat "$T/sc.log")"; ok "service: started" "restart iac-mail.service" "$(cat "$T/sc.log")"
+svc mail remove >/dev/null; okeq "service remove: the unit is gone" no "$([ -e "$T/units/iac-mail.service" ] && echo yes || echo no)"
+ok "service remove: stopped and disabled" "disable --now iac-mail.service" "$(cat "$T/sc.log")"
+out=$(svc bogus); okeq "service: unknown bridge is an error" 1 $?
+
 echo "---- $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

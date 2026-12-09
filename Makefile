@@ -77,6 +77,11 @@ pedantic:
 setup:
 	sh scripts/setup.sh $(room)
 
+# Keep a bridge running as a systemd user service: make service bridge=mail
+# (or bridge=telegram); make service bridge=mail remove=1 takes it out.
+service:
+	sh scripts/service.sh $(bridge) $(if $(remove),remove)
+
 # Enable the git pre-push hook so the sanitizers run before every push -- a
 # memory/UB bug can't reach the remote. Bypass once with `git push --no-verify`.
 hooks:
@@ -96,4 +101,4 @@ clean:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: ut ut-asan ut-ubsan pedantic hooks examples setup install uninstall clean
+.PHONY: ut ut-asan ut-ubsan pedantic hooks examples setup service install uninstall clean

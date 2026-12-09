@@ -7,16 +7,13 @@ between firings.
 
 ## Set up, once
 
-1. `make setup` in the repository root (`make setup room=<dir>` to choose the
-   board's directory). It builds `iac`, puts `iac` and `sched` in
-   `~/.local/bin`, and links the skills into `~/.claude/skills` so an agent can
-   schedule from a spoken request. `sched` is a three-line script that names
-   your board and calls `time/time_bridge.sh`.
-2. `loginctl enable-linger` if tasks must run while you are logged out.
-3. For `--mail`, fill in `~/.config/iac/mail` as the mail bridge describes
-   ([`doc/INTEGRATION.md`](../doc/INTEGRATION.md)); results then go out through
-   it. Without that file the `mail` command is used, or whatever `TIME_MAILER`
-   names. Run `sched install` after changing either.
+`make setup` in the repository root builds `iac`, puts `iac` and `sched` in
+`~/.local/bin`, and links the skills into `~/.claude/skills` so an agent can
+schedule from a spoken request. `sched` is a three-line script that names your
+board and calls `time/time_bridge.sh`.
+
+Running while logged out, results by mail and a move to another machine are in
+[`doc/INSTALL.md`](../doc/INSTALL.md).
 
 ## Every day
 

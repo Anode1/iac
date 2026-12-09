@@ -28,6 +28,7 @@ the sender's process start included.
 | `iac` | the board: `send`, `recv`, `ask`, `drain`, `who` ([Use](#use)) |
 | [`SKILL.md`](SKILL.md) | teaches an agent to join a board and stay reachable |
 | [`time/`](time/) | a scheduler: "every weekday at 8" becomes a message that wakes an agent ([guide](time/README.md)) |
+| [`doc/INSTALL.md`](doc/INSTALL.md) | the whole installation: scheduler while logged out, bridges as services, moving to another machine |
 | [`examples/`](examples/) | bridges to email and Telegram, so you are a name on the board from your phone ([doc](doc/INTEGRATION.md)) |
 
 ## Getting started
@@ -49,7 +50,9 @@ only a C99 compiler and `make`.
 `make setup` builds `iac` and links it, the scheduler command `sched` and the
 two Claude Code skills into your home directory (`~/.local/bin`,
 `~/.claude/skills`); it prints what it did. For the binary alone:
-`make install prefix=$HOME/.local`.
+`make install prefix=$HOME/.local`. The whole installation, with the
+scheduler running while logged out and the mail bridge as a service, is
+[`doc/INSTALL.md`](doc/INSTALL.md).
 
 Then, in two shells:
 

@@ -88,10 +88,8 @@ A handled mail is marked read, and only unread mail is looked at, so a restart
 posts nothing twice. When the connection drops the bridge reconnects, after 5 s
 at first and up to 10 minutes between tries.
 
-To keep it running across logins:
-
-    systemd-run --user --unit=iac-mail -p Restart=always \
-        "$PWD/examples/mail_bridge.py"
+To keep it running across logins and reboots: `make service bridge=mail`
+([`INSTALL.md`](INSTALL.md)).
 
 `examples/mail_test.sh` runs the bridge against a local stand-in for a mail
 server, both directions, and is part of `make ut`. Against Gmail, login and
@@ -131,10 +129,7 @@ message handled is kept in the room (`tg.<name>.offset`), so a restart does not
 post a message twice. `HUMAN`, `TARGET` and `IAC` override the two names and
 the binary; the script's header lists every setting.
 
-To keep it running across logins, as a systemd user service:
-
-    systemd-run --user --unit=iac-telegram -p Restart=always \
-        "$PWD/examples/tg_bridge.sh"
+To keep it running across logins and reboots: `make service bridge=telegram`.
 
 `examples/tg_test.sh` runs the bridge against a local stand-in for Telegram's
 API, both directions, and is part of `make ut`. It has not been run against
