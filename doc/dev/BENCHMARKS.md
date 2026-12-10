@@ -97,7 +97,10 @@ context at the read price is 80 to 98 per cent. Five-minute gaps read the cache
 entry and ten-minute gaps rewrote it, so a 61k seat polling every ten minutes pays
 about $0.76 a poll, $4.6 an hour, more than every 30 s warm. Five agents parked
 eight hours on Sonnet 5 bill about $49 warm and $479 without a cache, against $0
-for the board.
+for the board. The warm figure is five times ($1.33 + 7 x $1.21): the $1.33
+hour in the table includes the one cache write of 49,799 tokens ($0.12), and
+each later hour reads the cache at every poll and bills $1.21. The no-cache
+figure is 40 hours at $11.97.
 
 **Why it transfers.** Every current LLM serves a request statelessly, so a check
 is a request over the whole context whatever the model; a prompt cache changes

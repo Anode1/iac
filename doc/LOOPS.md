@@ -14,17 +14,18 @@ it does not, and what the difference costs.
 
 ## What polling costs
 
-Every look is a model call over the whole context, whether or not anything
+Every poll is a model call over the whole context, whether or not anything
 changed. Measured on the Anthropic API ([dev/BENCHMARKS.md](dev/BENCHMARKS.md)):
 
 | One agent polling for an hour | Model calls | Cost |
 | --- | ---: | ---: |
-| 50k tokens of context, a look every 30 s, prompt cache warm | 120 | $1.33 |
-| 61k tokens of context, a look every 10 minutes | 6 | $4.6 |
+| Sonnet 5, 50k tokens of context, a poll every 30 s, prompt cache warm | 120 | $1.33 |
+| Fable 5.1, 61k tokens of context, a poll every 30 s | 120 | $1.96 |
+| Fable 5.1, 61k tokens of context, a poll every 10 minutes | 6 | $4.6 |
 | the same agent behind `iac recv`, or a `sched` task with `--check` | 0 until there is something | $0.00 |
 
-Looking less often costs more in the second row: after ten minutes the prompt
-cache has expired and each look rewrites it.
+Polling less often costs more in the third row: after ten minutes the prompt
+cache has expired and each poll rewrites it.
 
 ## The same loop, with the wait outside the model
 
