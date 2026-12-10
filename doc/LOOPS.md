@@ -4,6 +4,9 @@
 check passes or a job appears. This page says which loops `iac` replaces, which
 it does not, and what the difference costs.
 
+The same argument as an essay, with the history of the mechanism:
+[Why does an idle agent cost $1.33 an hour?](https://gavr144.substack.com/p/why-does-an-idle-agent-cost-133-an)
+
 ## Three things called a loop
 
 | Loop | What it does | What `iac` changes |
