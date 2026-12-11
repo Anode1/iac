@@ -203,8 +203,14 @@ if [ "$(uname -s)" = Darwin ] && launchctl print "$D" >/dev/null 2>&1; then
     i=0; while launchctl print "$D/iac-time-$n" >/dev/null 2>&1 && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
     okeq "real agent: retired" "$n.task.done" "$(ls "$IAC_TASKS" | grep "^$n")"
     [ $i -lt 10 ]; okeq "real agent: unloaded within 10 s" 0 $?
+    if [ "$fail" -ne 0 ]; then
+        echo "  launchd said: $(cat "$T/real.err" "$IAC_TIME_HOME/launchd.log" 2>/dev/null)"
+        echo "  state: $(launchctl print "$D/iac-time-$n" 2>&1 | grep -E 'state|pid|runs|last exit|path' | tr -s '\t\n' '  ')"
+        echo "  agents dir: $(ls "$IAC_TIME_UNITS")"
+        echo "  bootout by hand: $(launchctl bootout "$D/iac-time-$n" 2>&1; echo "exit $?")"
+        sleep 1; echo "  after: $(launchctl print "$D/iac-time-$n" 2>&1 | head -1)"
+    fi
     launchctl bootout "$D/iac-time-$n" 2>/dev/null
-    [ "$fail" -eq 0 ] || { echo "  launchd said: $(cat "$T/real.err" "$IAC_TIME_HOME/launchd.log" 2>/dev/null)"; }
 fi
 
 echo "---- $pass passed, $fail failed"
