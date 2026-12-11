@@ -85,7 +85,8 @@ static void idle_wait(int ino, long long ms)
                 while (at + (ssize_t)sizeof(struct inotify_event) <= r) {
                     struct inotify_event ev;
                     memcpy(&ev, buf + at, sizeof ev);
-                    if (!(ev.mask & (IN_CREATE | IN_MOVED_TO)) || (ev.len > 0 && strcmp(buf + at + sizeof ev, "log") == 0)) mine = 1;
+                    if (!(ev.mask & (IN_CREATE | IN_MOVED_TO)) ||
+                        (ev.len > 0 && strcmp(buf + at + sizeof ev, "log") == 0)) mine = 1;
                     at += (ssize_t)(sizeof ev + ev.len);
                 }
             }
@@ -99,9 +100,16 @@ static void idle_wait(int ino, long long ms)
     { struct timespec s = { 0, (long)ms * 1000000L }; nanosleep(&s, NULL); }
 }
 
+/* What a scan does with the frames it finds: see scan(). */
+enum {
+    SCAN_ONE    = 1,            /* stop after the first frame delivered        */
+    SCAN_CLAIMS = 2,            /* compete for "?" tasks (follow does not)     */
+    SCAN_SEP    = 4             /* a newline after each body                   */
+};
+
 /* One pass over the log from my cursor. *AGAIN is set when the log changed
  * size under the pass: the caller opens it again and continues. */
-static int scan1(const char *room, const char *me, const char *curp, int one, int claims, int sep, int *err, int *again)
+static int scan1(const char *room, const char *me, const char *curp, int flags, int *err, int *again)
 {
     char from[IAC_FROM_BUF], to[IAC_TO_BUF], f2[IAC_FROM_BUF], t2[IAC_TO_BUF];
     long cursor, start, epoch, next, e2, n2;
@@ -115,19 +123,21 @@ static int scan1(const char *room, const char *me, const char *curp, int one, in
     if (k != 0) { *err = k; return -1; }
     cursor = start = read_cursor(curp);
     if (cursor < l.base) {
-        if (cursor > 0) fprintf(stderr, "iac: %ld byte(s) before %s's cursor were compacted away\n", l.base - cursor, me);
+        if (cursor > 0)
+            fprintf(stderr, "iac: %ld byte(s) before %s's cursor were compacted away\n", l.base - cursor, me);
         cursor = l.base;
     }
     if (cursor > l.end) {
         /* the log was replaced by a shorter one: everything in it is unread here */
-        fprintf(stderr, "iac: %s's cursor was past the end of the log (the log was replaced); reading it from its start\n", me);
+        fprintf(stderr, "iac: %s's cursor was past the end of the log (the log was replaced); "
+                        "reading it from its start\n", me);
         cursor = l.base;
     }
     while ((k = log_frame(&l, cursor, from, to, &epoch, &len, &next)) != FRAME_END) {
         int is_claim = 0, mine, whole = (k == FRAME_OK), summed = l.checked;
         if (whole) {
             is_claim = (strcmp(to, "?") == 0);
-            mine = strcmp(from, me) != 0 && (is_claim ? claims : to_me(to, me));
+            mine = strcmp(from, me) != 0 && (is_claim ? (flags & SCAN_CLAIMS) != 0 : to_me(to, me));
             if (!mine) { cursor = next; continue; }
             whole = (log_body(&l, g_body, len) == 0);
             /* claim only a task that is whole: a damaged one must not be taken and then dropped */
@@ -150,7 +160,8 @@ static int scan1(const char *room, const char *me, const char *curp, int one, in
             fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, cursor);
         else
             fprintf(stderr, "iac: from %s to %s at %ld\n", from, to, epoch);
-        if (fwrite(g_body, 1, len, stdout) != len || (sep && fputc('\n', stdout) == EOF) || fflush(stdout) != 0) {
+        if (fwrite(g_body, 1, len, stdout) != len ||
+            ((flags & SCAN_SEP) && fputc('\n', stdout) == EOF) || fflush(stdout) != 0) {
             if (is_claim) claim_abandon(room, cursor, me);     /* the task goes to the next recv */
             *err = die("cannot write the message to stdout; it stays unread");
             got = -1; break;                            /* the cursor stays before this frame */
@@ -158,7 +169,7 @@ static int scan1(const char *room, const char *me, const char *curp, int one, in
         cursor = start = next;
         if (write_cursor(curp, cursor) != 0) { *err = die_at("cannot write the cursor", curp); got = -1; break; }
         got++;
-        if (one) break;
+        if (flags & SCAN_ONE) break;
     }
     if (got >= 0 && cursor != start && write_cursor(curp, cursor) != 0) {   /* persist the frames skipped */
         *err = die_at("cannot write the cursor", curp); got = -1;
@@ -167,20 +178,19 @@ static int scan1(const char *room, const char *me, const char *curp, int one, in
     return got;
 }
 
-/* Deliver the frames for ME from my cursor on, advancing it. ONE: stop after
- * the first. CLAIMS: compete for "?" tasks (follow does not). SEP: a newline
- * after each body. Damage in the log is skipped and reported, so one bad
+/* Deliver the frames for ME from my cursor on, advancing it, as FLAGS (the
+ * SCAN_ values) say. Damage in the log is skipped and reported, so one bad
  * stretch costs the frames inside it and nothing after. The cursor is locked
  * for the pass, so a second reader on the same name waits its turn. Returns
  * the number delivered, or -1 with *ERR set after an error that was reported. */
-static int scan(const char *room, const char *me, const char *curp, int one, int claims, int sep, int *err)
+static int scan(const char *room, const char *me, const char *curp, int flags, int *err)
 {
     int total = 0, tries, again = 1, n, lock = cursor_lock(curp);
     for (tries = 0; again && tries < 100; tries++) {
-        n = scan1(room, me, curp, one, claims, sep, err, &again);
+        n = scan1(room, me, curp, flags, err, &again);
         if (n < 0) { total = -1; break; }
         total += n;
-        if (one && total > 0) break;
+        if ((flags & SCAN_ONE) && total > 0) break;
     }
     if (lock >= 0) close(lock);
     return total;
@@ -209,7 +219,7 @@ int cmd_recv(const char *room, const char *me, int timeout_s, int all, int stale
     next_alone = now_ms() + ALONE_MS;
     for (;;) {
         watch_log(ino, logp);
-        n = scan(room, me, curp, !all, 1, all, &rc);
+        n = scan(room, me, curp, SCAN_CLAIMS | (all ? SCAN_SEP : SCAN_ONE), &rc);
         if (n != 0) { if (n > 0) rc = 0; break; }
         n = recover_orphan(room, me, &exp, all);                /* re-run a dead worker's task */
         if (n != 0) { rc = n > 0 ? 0 : die("cannot write the message to stdout; it stays unread"); break; }
@@ -240,7 +250,7 @@ int cmd_drain(const char *room, const char *me)
     if (p_cur(curp, sizeof curp, room, me)) return die_path();
     pfd = presence_enter(room, me);          /* stamp last-seen; drain is instant, no need to hold the lock */
     if (pfd >= 0) close(pfd);
-    n = scan(room, me, curp, 0, 1, 1, &rc);
+    n = scan(room, me, curp, SCAN_CLAIMS | SCAN_SEP, &rc);
     return n < 0 ? rc : (n > 0 ? 0 : 1);
 }
 
@@ -257,7 +267,7 @@ int cmd_follow(const char *room, const char *me, int idle_s)
     deadline = now_ms() + (long long)idle_s * 1000;
     for (;;) {
         watch_log(ino, logp);
-        n = scan(room, me, curp, 0, 0, 1, &rc);
+        n = scan(room, me, curp, SCAN_SEP, &rc);
         if (n < 0) break;
         if (n > 0) { deadline = now_ms() + (long long)idle_s * 1000; continue; }   /* activity resets the idle clock */
         left = deadline - now_ms();

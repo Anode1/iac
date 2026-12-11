@@ -73,6 +73,12 @@ pedantic:
 	for f in $(SRC); do $(CC) $(PEDFLAGS) $(CPPFLAGS) -c $$f -o /dev/null || exit 1; done
 	$(CC) $(PEDFLAGS) -c -o /dev/null tests.c
 
+# No line of the engine or its headers is wider than 120 columns. tests.c is not
+# held to it: its shell command lines are long by nature.
+width:
+	@awk 'length($$0) > 120 { printf "%s:%d: %d columns\n", FILENAME, FNR, length($$0); bad = 1 } \
+	      END { exit bad }' $(SRC) $(wildcard *.h)
+
 # From a fresh checkout to a working `iac` and `sched` on your PATH, with the
 # skills linked for Claude Code: make setup [room=/path/to/room]
 setup:
@@ -102,4 +108,4 @@ clean:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: ut ut-asan ut-ubsan pedantic hooks examples setup service install uninstall clean
+.PHONY: ut ut-asan ut-ubsan pedantic width hooks examples setup service install uninstall clean

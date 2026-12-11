@@ -36,7 +36,9 @@ static void roster_put(const char *rosp, long join, long pid, long seen)
     int n = snprintf(line, sizeof line, "%ld %ld %ld\n", join, pid, seen);
     int fd = open(rosp, O_WRONLY | O_CREAT, 0600);
     if (fd < 0) return;
-    if (n > 0 && pwrite(fd, line, (size_t)n, 0) == n) { if (ftruncate(fd, n) != 0) { /* a longer old entry keeps its tail */ } }
+    if (n > 0 && pwrite(fd, line, (size_t)n, 0) == n) {
+        if (ftruncate(fd, n) != 0) { /* a longer old entry keeps its tail */ }
+    }
     close(fd);
 }
 

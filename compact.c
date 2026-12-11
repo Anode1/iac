@@ -93,7 +93,8 @@ static int pinned(const char *room, const char *to, long off, char *why, size_t 
                 char cur[IAC_NAME_MAX + 8];
                 snprintf(cur, sizeof cur, "%s.cur", name);
                 if (!exists(room, "", cur)) {
-                    snprintf(why, n, "mail at offset %ld for \"%s\", who has never read (to release it: iac join <room> %s)", off, name, name);
+                    snprintf(why, n, "mail at offset %ld for \"%s\", who has never read "
+                             "(to release it: iac join <room> %s)", off, name, name);
                     return 1;
                 }
             }
@@ -134,7 +135,8 @@ int cmd_compact(const char *room)
     struct stat st;
     int fd, k, ok;
 
-    if (p_log(logp, sizeof logp, room) || snprintf(tmp, sizeof tmp, "%s.new", logp) >= (int)sizeof tmp) return die_path();
+    if (p_log(logp, sizeof logp, room) ||
+        snprintf(tmp, sizeof tmp, "%s.new", logp) >= (int)sizeof tmp) return die_path();
     fd = log_lock(room, 0);
     if (fd < 0) return die_at("no log in room", room);
     unlink(tmp);                                        /* what a killed compaction left behind */
@@ -146,7 +148,9 @@ int cmd_compact(const char *room)
     pos = log_settle(&l, room);
     if (pos < l.end) {
         fprintf(stderr, "iac: dropped %ld byte(s) of an unfinished frame at the end of the log\n", l.end - pos);
-        if (ftruncate(fd, log_phys(&l, pos)) != 0) { log_close(&l); close(fd); return die("cannot repair the log's end"); }
+        if (ftruncate(fd, log_phys(&l, pos)) != 0) {
+            log_close(&l); close(fd); return die("cannot repair the log's end");
+        }
         l.end = pos;
     }
     minc = min_cursor(room, &members);
@@ -156,7 +160,8 @@ int cmd_compact(const char *room)
     for (pos = l.base; pos < minc; pos = next) {
         k = log_frame(&l, pos, from, to, &epoch, &len, &next);
         if (k == FRAME_END) break;
-        if (k == FRAME_BAD) { next = log_resync(&l, pos); if (next > minc) break; continue; }   /* damage goes with the rest */
+        /* damage goes with the rest */
+        if (k == FRAME_BAD) { next = log_resync(&l, pos); if (next > minc) break; continue; }
         if (next > minc) break;
         if (strcmp(to, "?") == 0 && !log_body_ok(&l, len)) continue;       /* a damaged task: nobody can run it */
         if (pinned(room, to, pos, why, sizeof why)) break;
@@ -171,7 +176,8 @@ int cmd_compact(const char *room)
 
     /* the new log: its base line, then every byte from KEEP on */
     out = fopen(tmp, "w");
-    if (out != NULL && fstat(fileno(l.f), &st) == 0) fchmod(fileno(out), st.st_mode & 0777);   /* the mode the log had */
+    /* the mode the log had */
+    if (out != NULL && fstat(fileno(l.f), &st) == 0) fchmod(fileno(out), st.st_mode & 0777);
     ok = out != NULL && fprintf(out, "#base %ld %08lx\n", keep, base_sum(keep)) > 0 &&
          fseek(l.f, log_phys(&l, keep), SEEK_SET) == 0;
     while (ok && (n = fread(buf, 1, sizeof buf, l.f)) > 0) ok = fwrite(buf, 1, n, out) == n;

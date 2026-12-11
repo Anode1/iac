@@ -66,7 +66,9 @@ int cmd_send(const char *room, const char *to, char **argv, int argi, int argc)
         end = log_settle(&l, room);
         if (end < l.end) {
             fprintf(stderr, "iac: dropped %ld byte(s) of an unfinished frame at the end of the log\n", l.end - end);
-            if (ftruncate(fd, log_phys(&l, end)) != 0) { log_close(&l); close(fd); return die("cannot repair the log's end"); }
+            if (ftruncate(fd, log_phys(&l, end)) != 0) {
+                log_close(&l); close(fd); return die("cannot repair the log's end");
+            }
         }
         /* Frames end in a newline. If the log's last byte is something else
          * (damage at the tail), put one first: a reader finds a frame by
@@ -95,7 +97,8 @@ int cmd_send(const char *room, const char *to, char **argv, int argi, int argc)
     return rc ? die("append failed") : 0;
 }
 
-/* One-process round-trip: send to <to>, then recv the next message for me (timeout $IAC_ASK_TIMEOUT); unfiltered, so nothing is dropped. */
+/* One-process round-trip: send to <to>, then recv the next message for me (timeout $IAC_ASK_TIMEOUT);
+ * unfiltered, so nothing is dropped. */
 int cmd_ask(const char *room, const char *to, char **argv, int argi, int argc)
 {
     const char *me = getenv("IAC_FROM");

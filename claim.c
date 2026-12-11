@@ -81,7 +81,8 @@ static int claim_lock(const char *clp)
 int claim_fresh(const char *room, long id, const char *me)
 {
     char cld[4096], clp[4096];
-    if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld || claim_path(clp, sizeof clp, room, id)) return 0;
+    if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld ||
+        claim_path(clp, sizeof clp, room, id)) return 0;
     mkdir(cld, 0700);                          /* there already, or the link below fails and says so */
     return claim_put(clp, "claimed", (long)time(NULL), me, 1) == 0;
 }

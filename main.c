@@ -76,7 +76,9 @@ static int run_recv(int argc, char **argv)
             stale = 600;                       /* T follows -e directly, or defaults */
             if (i + 1 < argc && num(argv[i + 1]) > 0) stale = (int)num(argv[++i]);
         }
-        else if (argv[i][0] == '-' && argv[i][1] != '\0') { fprintf(stderr, "iac: unknown option: %s\n", argv[i]); return die(use); }
+        else if (argv[i][0] == '-' && argv[i][1] != '\0') {
+            fprintf(stderr, "iac: unknown option: %s\n", argv[i]); return die(use);
+        }
         else if (room == NULL) room = argv[i];
         else if (me == NULL) me = argv[i];
         else if (secs == NULL) secs = argv[i];
@@ -84,7 +86,9 @@ static int run_recv(int argc, char **argv)
     }
     if (me == NULL) return die(use);
     if (!ok_name(me)) return die("<me> is not a name (letters, digits, _ and -, at most 64)");
-    if (secs != NULL && (t = num(secs)) < 0) { fprintf(stderr, "iac: seconds must be a whole number: %s\n", secs); return die(use); }
+    if (secs != NULL && (t = num(secs)) < 0) {
+        fprintf(stderr, "iac: seconds must be a whole number: %s\n", secs); return die(use);
+    }
     if (room_ok(room, 1)) return 2;
     return follow ? cmd_follow(room, me, (int)t) : cmd_recv(room, me, (int)t, all, stale);
 }
@@ -97,9 +101,12 @@ static void usage(FILE *out)
         "usage:\n"
         "  iac send  <room> <to> [text...]  append a message (to: name | a,b,c | * | ?; stdin if no text)\n"
         "  iac recv  <room> <me> [secs] [-f] [-a] [-e [T]]\n"
-        "                                   block for the next message for me (default 60; -f/--follow: tail -f, no claim;\n"
-        "                                   -a/--all: deliver the whole queued burst in one return, newline-separated;\n"
-        "                                   -e/--exit-alone [T]: exit 3 when no other member is active within T secs, default 600)\n"
+        "                                   block for the next message for me (default 60; "
+        "-f/--follow: tail -f, no claim;\n"
+        "                                   -a/--all: deliver the whole queued burst in one return, "
+        "newline-separated;\n"
+        "                                   -e/--exit-alone [T]: exit 3 when no other member "
+        "is active within T secs, default 600)\n"
         "  iac drain <room> <me>            deliver ALL my queued messages at once, non-blocking (exit 1 if none)\n"
         "  iac ask   <room> <to> [text...]  send, then block for the reply (timeout $IAC_ASK_TIMEOUT)\n"
         "  iac ack   <room> <me> <id>       mark a claimed \"?\" task done (id from recv's stderr)\n"
@@ -108,7 +115,8 @@ static void usage(FILE *out)
         "  iac hold  <room> <me>            presence beacon: hold until killed (run in background)\n"
         "  iac who   <room>                 list members: online (parked/held) or last-seen\n"
         "  iac log   <room> [-n K]          print the room log (last K frames with -n K)\n"
-        "  iac compact <room>               drop the frames every member has passed (unacked tasks and unread mail stay)\n\n"
+        "  iac compact <room>               drop the frames every member has passed (unacked tasks "
+        "and unread mail stay)\n\n"
         "exit: 0 done or delivered, 1 nothing (timeout, empty), 2 an error with a message, 3 alone (recv -e)\n\n"
         "env:\n"
         "  IAC_FROM=<name>       sender name (default anon)\n"
@@ -129,7 +137,8 @@ int main(int argc, char **argv)
 
     if (strcmp(cmd, "recv") == 0) return run_recv(argc, argv);
     if (strcmp(cmd, "send") == 0 || strcmp(cmd, "ask") == 0) {
-        if (argc < 4) return die(cmd[0] == 's' ? "usage: iac send <room> <to> [text...]" : "usage: iac ask <room> <to> [text...]");
+        if (argc < 4) return die(cmd[0] == 's' ? "usage: iac send <room> <to> [text...]"
+                                               : "usage: iac ask <room> <to> [text...]");
         if (!ok_spec(argv[3])) return die("bad recipient (name, a,b,c, *, or ?)");
         if (room_ok(argv[2], 2)) return 2;
         return cmd[0] == 's' ? cmd_send(argv[2], argv[3], argv, 4, argc) : cmd_ask(argv[2], argv[3], argv, 4, argc);
