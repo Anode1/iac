@@ -198,6 +198,7 @@ out=$("$TB" help 2>&1); okeq "help: exit 0" 0 $?; ok "help: full reference" "A t
 if [ "$(uname -s)" = Darwin ] && launchctl print "$D" >/dev/null 2>&1; then
     echo "launchd: a real agent"
     n=iactest$$
+    export IAC_TASKS=$T/rtasks IAC_TIME_UNITS=$T/ragents             # its own, so no other test task is loaded
     env -u TIME_LAUNCHCTL "$TB" add "$n" "in 5s" hub "from launchd" >/dev/null 2>"$T/real.err"
     out=$("$IAC" recv "$IAC_ROOM" hub 40 2>&1); ok "real agent: fired by launchd" "[time:$n] from launchd" "$out"
     i=0; while launchctl print "$D/iac-time-$n" >/dev/null 2>&1 && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done

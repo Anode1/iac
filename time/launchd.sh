@@ -206,7 +206,7 @@ export PATH=$(sq "$PATH")
 export IAC=$(sq "$IAC") IAC_ROOM=$(sq "$IAC_ROOM")
 export IAC_TASKS=$(sq "$IAC_TASKS")
 export IAC_FROM=$(sq "$FROM") IAC_TIME_HOME=$(sq "$TIME_HOME") TIME_MAILER=$(sq "$MAILER")
-export IAC_TIME_FIRED=1
+export IAC_TIME_UNITS=$(sq "$UNITS") IAC_TIME_FIRED=1
 EOF
     for f in "$IAC_TASKS"/*.task; do
         [ -e "$f" ] || continue
