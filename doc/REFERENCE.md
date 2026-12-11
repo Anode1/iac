@@ -286,7 +286,7 @@ same-host file permissions are the whole trust boundary.
     make install prefix=$HOME/.local  # -> $HOME/.local/bin/iac  (default prefix /usr/local)
     make uninstall prefix=$HOME/.local
 
-Prebuilt Linux (x86_64/arm64, static) and macOS (arm64) binaries ride each tagged
+Prebuilt Linux (x86_64/arm64, static) and macOS (arm64, x86_64) binaries ride each tagged
 [release](https://github.com/Anode1/iac/releases), each with a SHA-256 checksum, or build the
 zero-dependency C sources yourself, since building it is the install. CI builds and
 runs the suite on Linux and macOS on every push, plus a separate ASan/UBSan lane

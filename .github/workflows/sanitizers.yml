@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false        # let Linux and macOS both report, even if one fails
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel]   # macos-latest is arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
