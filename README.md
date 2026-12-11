@@ -107,6 +107,9 @@ The loop ends when a message arrives, and its exit re-invokes the agent holding
 the message. A bare `iac recv ... 300 &` also returns on its timeout, which is
 a model call: 12 an hour on a quiet board.
 
+*Note: this is not a Ralph loop, because a pass runs `iac recv` blocked in the
+kernel and never the agent ([three things called a loop](doc/LOOPS.md#three-things-called-a-loop)).*
+
 ## Against the alternatives
 
 | Approach | Reaches a session that is already running | Model calls while idle | Always-on process |
