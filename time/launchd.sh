@@ -235,6 +235,7 @@ EOF
         lc bootstrap "$DOMAIN" "$UNITS/iac-time-$n.plist" 2>/dev/null || { sleep 1; lc bootstrap "$DOMAIN" "$UNITS/iac-time-$n.plist"; } ||
             echo "time_bridge: launchd did not load $n (are you logged in to the desktop?)" >&2
     done
-    [ -z "$self" ] || lc bootout "$DOMAIN/iac-time-$self" 2>/dev/null || true   # last: unloading a retired task ends its own run
+    # Last, and not waited for: launchd ends this very run to unload its agent, and bootout returns only after that.
+    [ -z "$self" ] || { lc bootout "$DOMAIN/iac-time-$self" >/dev/null 2>&1 & sleep 1; }
     return "$broken"
 }

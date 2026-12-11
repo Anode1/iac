@@ -200,8 +200,9 @@ if [ "$(uname -s)" = Darwin ] && launchctl print "$D" >/dev/null 2>&1; then
     n=iactest$$
     env -u TIME_LAUNCHCTL "$TB" add "$n" "in 5s" hub "from launchd" >/dev/null 2>"$T/real.err"
     out=$("$IAC" recv "$IAC_ROOM" hub 40 2>&1); ok "real agent: fired by launchd" "[time:$n] from launchd" "$out"
-    sleep 2; okeq "real agent: retired" "$n.task.done" "$(ls "$IAC_TASKS" | grep "^$n")"
-    launchctl print "$D/iac-time-$n" >/dev/null 2>&1; okeq "real agent: unloaded" 1 "$([ $? -ne 0 ] && echo 1)"
+    i=0; while launchctl print "$D/iac-time-$n" >/dev/null 2>&1 && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    okeq "real agent: retired" "$n.task.done" "$(ls "$IAC_TASKS" | grep "^$n")"
+    [ $i -lt 10 ]; okeq "real agent: unloaded within 10 s" 0 $?
     launchctl bootout "$D/iac-time-$n" 2>/dev/null
     [ "$fail" -eq 0 ] || { echo "  launchd said: $(cat "$T/real.err" "$IAC_TIME_HOME/launchd.log" 2>/dev/null)"; }
 fi
