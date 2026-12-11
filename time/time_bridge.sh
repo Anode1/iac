@@ -10,6 +10,7 @@
 #   systemd timer  ->  time_bridge.sh run <task>  ->  iac send  ->  agent on recv
 #
 # Deps: bash, awk, GNU date and readlink, systemd (user instance), flock, timeout.
+# On macOS launchd.sh stands in for systemd and the GNU tools, with stock tools only.
 #
 #   export IAC_ROOM=~/iac/room
 #   time_bridge.sh add brief "weekdays 08:00" hub "Prepare my morning brief."
@@ -86,17 +87,40 @@
 #   */15 * * * * IAC_ROOM=/path/room /path/time_bridge.sh run disk
 set -euo pipefail
 
-SELF=$(readlink -f "${BASH_SOURCE[0]}")
+SELF=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) || SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")
+
+# Every systemd and GNU call is one function here; on macOS launchd.sh redefines them.
+canon()       { readlink -m "$1"; }                                            # absolute path, symlinks resolved
+d_parse()     { date -d "$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null; }               # date wording -> a stamp
+d_in()        { date -d "+$1 $2" '+%Y-%m-%d %H:%M:%S'; }                       # N seconds|minutes|hours|days from now
+d_epoch()     { date -d "$1" +%s; }
+d_ago()       { date -d "-$1 days" +%Y-%m-%dT%H:%M:%S; }
+d_file()      { date -r "$1" '+%Y-%m-%d %H:%M'; }                              # when a file was last written
+rev()         { tac; }
+limit()       { local s=$1; shift; timeout -k 5 "$s" "$@"; }                   # exit 124 when cut off
+lock_take()   { exec 9>"$IAC_TASKS/.$1.lock"; flock -w 2 9; }
+lock_idle()   { flock -n "$IAC_TASKS/.$1.lock" true 2>/dev/null; }             # no run holds the task
+cal_ok()      { systemd-analyze calendar "$1" >/dev/null 2>&1; }
+units_dir()   { echo "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
+timer_when()  { sed -n '1s/^# when: //p' "$UNITS/iac-time-$1.timer" 2>/dev/null; }   # the schedule the installed timer holds
+timers_show() { sc list-timers 'iac-time-*' --all --no-pager 2>/dev/null || true; }
+installed()   { [ -e "$UNITS/iac-time@.service" ]; }
+early()       { return 1; }                                                    # is this firing ahead of a one-time task's date?
+case ${IAC_TIME_BACKEND:-$(uname -s)} in
+    Darwin|launchd) BACKEND=launchd; . "$(dirname "$SELF")/launchd.sh" ;;
+    *) BACKEND=systemd ;;
+esac
+
 IAC=${IAC:-iac}
 command -v "$IAC" >/dev/null 2>&1 || IAC=$(dirname "$SELF")/../iac
-IAC=$(readlink -f "$(command -v "$IAC")") || { echo "time_bridge: iac binary not found (set IAC)" >&2; exit 2; }
-IAC_TASKS=$(readlink -m "${IAC_TASKS:-$HOME/.config/iac/tasks}")
+IAC=$(canon "$(command -v "$IAC")") || { echo "time_bridge: iac binary not found (set IAC)" >&2; exit 2; }
+IAC_TASKS=$(canon "${IAC_TASKS:-$HOME/.config/iac/tasks}")
 FROM=${IAC_FROM:-time}                          # the name the clock holds on the board
 CHECK_TIMEOUT=${TIME_CHECK_TIMEOUT:-60}         # seconds before a check counts as failed
-TIME_HOME=$(readlink -m "${IAC_TIME_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/iac-time}")
+TIME_HOME=$(canon "${IAC_TIME_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/iac-time}")
 LOG=$TIME_HOME/runs.log
 MAILER=${TIME_MAILER:-mail}                     # called as: $MAILER -s <subject> <address> < result
-UNITS=${IAC_TIME_UNITS:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
+UNITS=${IAC_TIME_UNITS:-$(units_dir)}
 sc() { ${TIME_SYSTEMCTL:-systemctl --user} "$@"; }   # tests point both elsewhere
 VERBS="add set pause resume remove list show status result prune run install help"
 CMD=${TIME_CMD:-time_bridge.sh}                 # the name shown in the short help; a wrapper sets its own
@@ -108,7 +132,7 @@ CLIP=4000                                       # bytes of command output shown 
 BODY_MAX=100000                                 # a message must fit one argument and one env string
 
 die() { echo "time_bridge: $*" >&2; exit 2; }
-need_room() { : "${IAC_ROOM:?set IAC_ROOM (the board directory)}"; IAC_ROOM=$(readlink -m "$IAC_ROOM"); }
+need_room() { : "${IAC_ROOM:?set IAC_ROOM (the board directory)}"; IAC_ROOM=$(canon "$IAC_ROOM"); }
 is_name() { local LC_ALL=C; [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; }
 is_rcpt() { local LC_ALL=C; [[ $1 =~ ^(\*|\?|[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*)$ ]]; }
 valid_name() { is_name "$1" || die "task name must be letters, digits, _ or -, starting with a letter or digit: $1"; }
@@ -191,15 +215,15 @@ schedule() {
         fi
         [ "$now" = new ] || { SCHED_ERR="'$1' is relative to now: use add or set, which store the date"; return 1; }
         case $u in s) u=seconds ;; m) u=minutes ;; h) u=hours ;; d) u=days ;; esac
-        w="at $(date -d "+$m $u" '+%Y-%m-%d %H:%M:%S')" || return 1
+        w="at $(d_in "$m" "$u")" || return 1
     elif [[ $w =~ ^(today|tomorrow)\ ([0-9]{1,2}:[0-9]{2})$ ]]; then
         [ "$now" = new ] || { SCHED_ERR="'$1' is relative to now: use add or set, which store the date"; return 1; }
-        w="at $(date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" || return 1
+        w="at $(d_parse "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}")" || return 1
     fi
 
     if [[ $w =~ ^at\ (.+)$ ]]; then                                             # once
-        cal=$(date -d "${BASH_REMATCH[1]}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || return 1
-        if [ "$now" = new ] && [ "$(date -d "$cal" +%s)" -le "$(date +%s)" ]; then
+        cal=$(d_parse "${BASH_REMATCH[1]}") || return 1
+        if [ "$now" = new ] && [ "$(d_epoch "$cal")" -le "$(date +%s)" ]; then
             SCHED_ERR="that time has passed: $cal"; return 1
         fi
         WHEN="at $cal" TIMER="OnCalendar=$cal"$'\n'"Persistent=true"
@@ -210,7 +234,7 @@ schedule() {
     elif [ "$w" = "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" ]; then WHEN=$1 cal=$1     # untouched: keep the user's case
     else WHEN=$w cal=$w
     fi
-    systemd-analyze calendar "$cal" >/dev/null 2>&1 || return 1
+    cal_ok "$cal" || return 1
     TIMER="OnCalendar=$cal"$'\n'"Persistent=true"
 }
 
@@ -258,8 +282,8 @@ cmd_run() {
     # Wait a moment for the lock: `status` holds it for an instant to tell a
     # dead run from a live one. Commands below close fd 9 so a background child
     # of a check or offline command cannot keep the task locked.
-    exec 9>"$IAC_TASKS/.$name.lock"
-    flock -w 2 9 || { echo "time_bridge: $name is still running, skipped" >&2; exit 0; }
+    lock_take "$name" || { echo "time_bridge: $name is still running, skipped" >&2; exit 0; }
+    early && exit 0
     : >"$TIME_HOME/ticks/$name"                  # proof the schedule fired, quiet or not
 
     resdir=$TIME_HOME/$name base=$(date +%Y%m%d-%H%M%S)
@@ -274,7 +298,7 @@ cmd_run() {
 
     msg="[time:$name] $body"
     if [ -n "$check" ]; then
-        out=$(timeout -k 5 "$CHECK_TIMEOUT" bash -c "$check" 2>&1 9>&-) && rc=0 || rc=$?
+        out=$(limit "$CHECK_TIMEOUT" bash -c "$check" 2>&1 9>&-) && rc=0 || rc=$?
         case $rc in
             0) if [ "$repeat" = no ]; then
                    [ -e "$TIME_HOME/ticks/$name.true" ] && exit 0
@@ -308,7 +332,7 @@ cmd_run() {
         if [ "$POSTFAIL" = 0 ]; then record posted; else record failed; fi
     fi
     # A one-time task that has reached its time retires: the file is kept as .done.
-    if [[ $when == at\ * ]] && [ "$(date +%s)" -ge "$(date -d "${when#at }" +%s)" ]; then
+    if [[ $when == at\ * ]] && [ "$(date +%s)" -ge "$(d_epoch "${when#at }")" ]; then
         mv "$IAC_TASKS/$name.task" "$IAC_TASKS/$name.task.done"
         sync_units || true
     fi
@@ -334,7 +358,7 @@ cmd_status() {
     while IFS=$'\t' read -r t task st rcpt res; do
         case $st in
             posted)  [ -s "$res" ] && st=done ;;
-            running) flock -n "$IAC_TASKS/.$task.lock" true 2>/dev/null && st=died ;;
+            running) lock_idle "$task" && st=died ;;
         esac
         printf '%-19s  %-14s %-8s %-10s %s\n' "$t" "$task" "$st" "$rcpt" "$res"
     done
@@ -350,6 +374,7 @@ escx() { local v; v=$(esc "$1"); printf '%s' "${v//\$/\$\$}"; }
 # so adding one task does not re-arm the interval of every other.
 sync_units() {
     need_room
+    if [ "$BACKEND" = launchd ]; then sync_agents; return; fi
     [ -n "${TIME_SYSTEMCTL:-}" ] || command -v systemctl >/dev/null || die "systemctl not found; call 'run' from cron instead"
     mkdir -p "$UNITS" "$IAC_TASKS"
     # One task directory per user: the service template names it, and the prune
@@ -409,6 +434,7 @@ WantedBy=timers.target"
 }
 
 linger_note() {
+    if [ "$BACKEND" = launchd ]; then login_note; return; fi
     [ "$(loginctl show-user "${USER:-$(id -un)}" -p Linger --value 2>/dev/null)" = yes ] ||
         echo "time_bridge: timers run while you are logged in; for boot to shutdown run: loginctl enable-linger" >&2
 }
@@ -434,7 +460,7 @@ cmd_add() {
     case ${1:-} in --*) die "options go before the task name: $1 (to send a message starting with --, pipe it on stdin)" ;; esac
     if [ $# -gt 0 ]; then body=$*; else body=$(cat); fi
     [ -n "${body//[[:space:]]/}" ] || die "empty message"$'\n'"$usage"
-    first=1; [ -e "$UNITS/iac-time@.service" ] && first=0
+    first=1; installed && first=0
     mkdir -p "$IAC_TASKS"; write_task "$name"
     sync_units || true
     echo "added $name: $when -> $to   ($IAC_TASKS/$name.task)"
@@ -466,7 +492,7 @@ cmd_pause() {                                    # $1 = name, $2 = yes | ''
 cmd_remove() {
     need_room; valid_name "$1"
     [ -e "$IAC_TASKS/$1.task" ] || die "no such task: $1"
-    rm -f "$IAC_TASKS/$1.task" "$IAC_TASKS/.$1.lock" "$TIME_HOME/ticks/$1.true"
+    rm -rf "$IAC_TASKS/$1.task" "$IAC_TASKS/.$1.lock" "$TIME_HOME/ticks/$1.true"
     sync_units || true
     echo "removed $1"
 }
@@ -478,15 +504,15 @@ cmd_list() {
         any=1; name=$(basename "$f" .task)
         if ! is_name "$name"; then printf '%-16s BROKEN: bad task name\n' "$name"; continue; fi
         if ! load "$name"; then printf '%-16s BROKEN: %s\n' "$name" "${LOAD_ERR%%$'\n'*}"; continue; fi
-        last=never; [ -e "$TIME_HOME/ticks/$name" ] && last=$(date -r "$TIME_HOME/ticks/$name" '+%Y-%m-%d %H:%M')
+        last=never; [ -e "$TIME_HOME/ticks/$name" ] && last=$(d_file "$TIME_HOME/ticks/$name")
         note=''
         if [ "$paused" = yes ]; then note='  PAUSED'
-        elif [ "$(sed -n '1s/^# when: //p' "$UNITS/iac-time-$name.timer" 2>/dev/null)" != "$WHEN" ]; then note='  EDITED: run install'
+        elif [ "$(timer_when "$name")" != "$WHEN" ]; then note='  EDITED: run install'
         fi
         printf '%-16s %-24s -> %-10s last fired: %s%s%s\n' "$name" "$when" "$to" "$last" "${check:+  (checked)}" "$note"
     done
     [ "$any" = 1 ] || { echo "no tasks in $IAC_TASKS"; return 0; }
-    sc list-timers 'iac-time-*' --all --no-pager 2>/dev/null || true
+    timers_show
 }
 
 cmd_show() {
@@ -499,7 +525,7 @@ cmd_show() {
 cmd_result() {                                   # the newest result file that exists for the task
     valid_name "$1"
     local res
-    res=$(awk -F'\t' -v t="$1" '$2 == t && $5 != "" { print $5 }' "$LOG" 2>/dev/null | tac | while IFS= read -r f; do
+    res=$(awk -F'\t' -v t="$1" '$2 == t && $5 != "" { print $5 }' "$LOG" 2>/dev/null | rev | while IFS= read -r f; do
               [ -s "$f" ] && { printf '%s' "$f"; break; }; done) || true
     [ -n "$res" ] || die "no result yet for task: $1"
     echo "== $res"; cat "$res"
@@ -510,10 +536,10 @@ cmd_result() {                                   # the newest result file that e
 cmd_prune() {
     local days=${1:-30} cutoff tmp n=0 f
     [[ $days =~ ^[0-9]+$ ]] || die "usage: prune [days]"
-    cutoff=$(date -d "-$days days" +%Y-%m-%dT%H:%M:%S)
+    cutoff=$(d_ago "$days")
     if [ -s "$LOG" ]; then
         tmp=$LOG.tmp
-        awk -F'\t' -v c="$cutoff" '$1 !~ /^[0-9]{4}-/ || $1 >= c' "$LOG" >"$tmp" && mv "$tmp" "$LOG"
+        awk -F'\t' -v c="$cutoff" '$1 !~ /^[0-9][0-9][0-9][0-9]-/ || $1 >= c' "$LOG" >"$tmp" && mv "$tmp" "$LOG"
     fi
     while IFS= read -r f; do rm -f "$f"; n=$((n + 1)); done < <(find "$TIME_HOME" -mindepth 2 -name '*.md' -mtime "+$days" 2>/dev/null)
     echo "pruned: firings before $cutoff, $n result file(s)"
@@ -534,7 +560,7 @@ $CMD: schedule messages and work for agents. Room: ${IAC_ROOM:-not set (export I
 EOF
 }
 
-usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$SELF"; }
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "$SELF"; }
 
 case ${1:-} in
     run)     [ $# -eq 2 ] || die "usage: run <name>"; cmd_run "$2" ;;

@@ -48,7 +48,7 @@ else
 fi
 
 case ":$PATH:" in *":$bin:"*) ;; *) echo "note    $bin is not on your PATH; add it to use iac and sched by name" ;; esac
-command -v systemctl >/dev/null 2>&1 || echo "note    no systemd here: schedule with cron calling 'sched run <task>' (see time/README.md)"
+command -v systemctl >/dev/null 2>&1 || [ "$(uname -s)" = Darwin ] || echo "note    no systemd here: schedule with cron calling 'sched run <task>' (see time/README.md)"
 
 cat <<NEXT
 

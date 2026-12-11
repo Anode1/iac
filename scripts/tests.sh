@@ -25,7 +25,7 @@ out=$(HOME=$T/home XDG_CONFIG_HOME=$T/home/.config sh "$HERE/setup.sh" "$room" 2
 okeq "setup: iac is linked" "$ROOT/iac" "$(readlink "$T/home/.local/bin/iac")"
 w=$T/home/.local/bin/sched
 run() { env -u IAC_ROOM -u IAC -u TIME_MAILER HOME=$T/home XDG_CONFIG_HOME=$T/home/.config "$@"; }
-if command -v flock >/dev/null 2>&1 && command -v systemd-analyze >/dev/null 2>&1; then
+if [ "$(uname -s)" = Darwin ] || { command -v flock >/dev/null 2>&1 && command -v systemd-analyze >/dev/null 2>&1; }; then
     ok "setup: the wrapper runs the scheduler" "no tasks" "$(run IAC_TASKS=$T/none "$w" list 2>&1)"
 fi
 okeq "setup: the room path is not evaluated" no "$([ -e "$T/PWNED" ] && echo yes || echo no)"
@@ -41,7 +41,7 @@ okeq "wrapper: TIME_MAILER set by the user wins" mine "$(run TIME_MAILER=mine sh
 
 # the service script writes a unit that starts the bridge with the built iac, and takes it out again
 printf '#!/bin/sh\necho "$*" >>"%s/sc.log"\n' "$T" >"$T/systemctl"; chmod +x "$T/systemctl"
-svc() { XDG_CONFIG_HOME=$T/cfg IAC_UNITS=$T/units IAC_SYSTEMCTL=$T/systemctl sh "$HERE/service.sh" "$@" 2>&1; }
+svc() { XDG_CONFIG_HOME=$T/cfg IAC_UNITS=$T/units IAC_SYSTEMCTL=$T/systemctl IAC_SERVICE_BACKEND=systemd sh "$HERE/service.sh" "$@" 2>&1; }
 out=$(svc mail); okeq "service: refused without the settings file" 1 $?; ok "service: names the file" "$T/cfg/iac/mail first" "$out"
 mkdir -p "$T/cfg/iac"; : >"$T/cfg/iac/mail"
 out=$(svc mail); okeq "service: installed" 0 $?
@@ -56,6 +56,19 @@ ok "service remove: stopped and disabled" "disable --now iac-mail.service" "$(ca
 out=$(svc bogus); okeq "service: unknown bridge is an error" 1 $?
 : >"$T/cfg/iac/telegram"; svc telegram >/dev/null
 ok "service: the Telegram bridge" "ExecStart=\"$ROOT/bridges/tg_bridge.sh\"" "$(cat "$T/units/iac-telegram.service" 2>/dev/null)"
+
+# on macOS the same bridge is a launchd agent that restarts and is loaded into the desktop session
+printf '#!/bin/sh\necho "$*" >>"%s/lc.log"\n' "$T" >"$T/launchctl"; chmod +x "$T/launchctl"
+lsvc() { HOME=$T/home XDG_CONFIG_HOME=$T/cfg IAC_UNITS=$T/agents IAC_LAUNCHCTL=$T/launchctl IAC_SERVICE_BACKEND=launchd sh "$HERE/service.sh" "$@" 2>&1; }
+out=$(lsvc mail); okeq "launchd service: installed" 0 $?
+unit=$(cat "$T/agents/iac-mail.plist" 2>/dev/null)
+ok "launchd service: runs the bridge" "<array><string>$ROOT/bridges/mail_bridge.py</string></array>" "$unit"; ok "launchd service: with the built iac" "<key>IAC</key><string>$ROOT/iac</string>" "$unit"
+ok "launchd service: restarts it" "<key>KeepAlive</key><true/>" "$unit"; ok "launchd service: starts at login" "<key>RunAtLoad</key><true/>" "$unit"
+ok "launchd service: loaded" "bootstrap gui/$(id -u) $T/agents/iac-mail.plist" "$(cat "$T/lc.log")"
+if command -v plutil >/dev/null 2>&1; then plutil -lint "$T/agents/iac-mail.plist" >/dev/null 2>&1; okeq "launchd service: plutil accepts the agent" 0 $?; fi
+out=$(PATH="$PATH:/x&y<z" lsvc mail); ok "launchd service: PATH is escaped for XML" '/x&amp;y&lt;z</string>' "$(cat "$T/agents/iac-mail.plist")"
+: >"$T/lc.log"; lsvc mail remove >/dev/null; okeq "launchd service remove: the agent is gone" no "$([ -e "$T/agents/iac-mail.plist" ] && echo yes || echo no)"
+ok "launchd service remove: unloaded" "bootout gui/$(id -u)/iac-mail" "$(cat "$T/lc.log")"
 
 echo "---- $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

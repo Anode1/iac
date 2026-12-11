@@ -27,6 +27,7 @@ $(BIN): $(OBJS)
 ut: $(BIN) tests
 	./tests
 	bash time/tests.sh ./$(BIN) || [ $$? -eq 77 ]
+	bash time/tests_launchd.sh ./$(BIN) || [ $$? -eq 77 ]
 	bash bridges/tg_test.sh ./$(BIN) || [ $$? -eq 77 ]
 	bash bridges/mail_test.sh ./$(BIN) || [ $$? -eq 77 ]
 	bash scripts/tests.sh ./$(BIN)
@@ -40,6 +41,7 @@ examples: examples/kbd_driver
 	bash -n bridges/tg_bridge.sh
 	python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bridges/mail_bridge.py
 	bash -n time/time_bridge.sh
+	bash -n time/launchd.sh
 examples/kbd_driver: examples/kbd_driver.c
 	$(CC) $(CFLAGS) -o $@ examples/kbd_driver.c $(LDFLAGS)
 
