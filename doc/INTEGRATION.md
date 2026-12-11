@@ -171,7 +171,7 @@ against Meta's terms and risk a ban of the number.
 ## Time, the clock as a name
 
 [`time/`](../time/) makes the clock a sender on the board: a task file holds a
-schedule, a recipient and a message, a systemd user timer fires it, and the
+schedule, a recipient and a message, a systemd user timer (a launchd agent on macOS) fires it, and the
 firing is one `iac send`. An agent parked on `recv` wakes on it; with nobody
 there the message waits in the log, or a headless agent command runs. The guide
 is [`time/README.md`](../time/README.md).

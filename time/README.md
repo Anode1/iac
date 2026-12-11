@@ -1,7 +1,7 @@
 # iac-time: a scheduler for agents
 
 **Say when, whom and what; at that time the message reaches an agent, and the
-result is on file.** A task is a small text file, systemd holds the timer, and
+result is on file.** A task is a small text file, systemd holds the timer (launchd on macOS), and
 the `iac` board delivers the message, so nothing runs and no tokens are spent
 between firings.
 
@@ -155,6 +155,20 @@ Every firing that posts has a line in one log and a result file of its own.
 
 A message to a live agent ends with "Write the result to: <path>". When the
 agent writes that file, the firing turns from `posted` to `done`.
+
+## macOS
+
+launchd agents hold the schedule, one per task in `~/Library/LaunchAgents`, and
+the scheduler needs only what macOS ships. Three things differ from Linux:
+
+| | Linux | macOS |
+| --- | --- | --- |
+| schedules | the wording above, or any systemd `OnCalendar` expression | the wording above, or day names with a time (`Mon..Fri 08:00`) |
+| a firing missed while the machine was off | runs at the next start | lost; a one-time task runs at the next login |
+| logged out | runs with `loginctl enable-linger` | does not run |
+
+`launchctl list | grep iac-time` shows the loaded agents, and what a firing
+wrote to stderr is in `~/.local/state/iac-time/launchd.log`.
 
 ## When something is wrong
 

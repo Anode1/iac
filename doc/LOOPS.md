@@ -55,4 +55,4 @@ cost, and the agent runs only on a night the tests fail.
 `iac` does not run a work loop for you and has no notion of "until done"; use a
 Ralph loop or your harness for that, and let `iac` start it. The wake has been
 run with Claude Code only ([which agents](../README.md#which-agents)). The
-scheduler needs Linux with systemd.
+scheduler needs Linux with systemd, or macOS.

@@ -17,6 +17,7 @@ mail bridge that survives reboot: six steps, each one command or one file.**
 | `~/.config/iac/mail`, `~/.config/iac/telegram` | bridge settings, with a password or token | you |
 | `~/.config/systemd/user/iac-time*` | one timer per task | `sched install` |
 | `~/.config/systemd/user/iac-mail.service`, `iac-telegram.service` | the bridges as services | `make service` |
+| `~/Library/LaunchAgents/iac-*.plist`, `iac-time.env` | on macOS, in place of the two rows above | `sched install`, `make service` |
 
 Everything is under your home directory. Nothing needs root except step 3.
 
@@ -25,7 +26,8 @@ Everything is under your home directory. Nothing needs root except step 3.
 | Tool | Needed for |
 | --- | --- |
 | a C99 compiler, `make` | building `iac` |
-| `bash`, `flock`, systemd user session | the scheduler (without systemd: cron calling `sched run <task>`) |
+| `bash`, `flock`, systemd user session | the scheduler on Linux (without systemd: cron calling `sched run <task>`) |
+| nothing beyond stock macOS | the scheduler on macOS, held by launchd |
 | `python3` | the mail bridge; the Telegram bridge |
 | `curl` | the Telegram bridge |
 
@@ -46,7 +48,8 @@ On Debian or Ubuntu: `sudo apt install build-essential python3 curl`.
 
 Without it the timers and the bridge services stop at logout and start again
 at login. `loginctl show-user $USER -p Linger` shows the state. On some systems
-this command asks for the administrator password.
+this command asks for the administrator password. macOS has no counterpart:
+launchd agents run while you are logged in to the desktop.
 
 ## 4. Mail bridge
 

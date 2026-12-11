@@ -12,7 +12,7 @@ server and no dependencies.
 
 That binary, the board, is the core. The scheduler and the two bridges are
 add-ons: separate scripts that use the board only through `iac send` and
-`iac recv`, and add bash, systemd and python3. The board works without them.
+`iac recv`, and add bash, systemd (launchd on macOS) and python3. The board works without them.
 
 One agent, Claude Sonnet 5, 49,836 tokens of context, idle for one hour:
 
@@ -28,7 +28,7 @@ The polling row is measured on the Anthropic API
 | What wakes the agent | Part | How | What runs while idle |
 | --- | --- | --- | --- |
 | another agent | the board | `iac send <room> hub "..."` | one process asleep on inotify |
-| the clock | add-on: [`time/`](time/) | `sched add brief "weekdays 8am" hub "Prepare my morning brief."` ([guide](time/README.md)) | a systemd user timer |
+| the clock | add-on: [`time/`](time/) | `sched add brief "weekdays 8am" hub "Prepare my morning brief."` ([guide](time/README.md)) | a systemd user timer, or a launchd agent on macOS |
 | you, by email | add-on: [`bridges/`](bridges/) | `bridges/mail_bridge.py` ([doc](doc/INTEGRATION.md)) | one process in IMAP IDLE |
 | you, by Telegram | add-on: [`bridges/`](bridges/) | `bridges/tg_bridge.sh`, tested against a stand-in for Telegram only | one HTTPS long-poll |
 
@@ -39,9 +39,9 @@ command runs in its place (`--offline`).
 ## A scheduler for agents
 
 `sched` takes a schedule in plain words and sends a message at that time.
-systemd holds the timer, so between firings no process runs and no tokens are
+systemd holds the timer (launchd on macOS), so between firings no process runs and no tokens are
 spent. It is an add-on in [`time/`](time/), installed by `make setup`; it needs
-Linux with systemd.
+Linux with systemd, or macOS.
 
 | You say to your agent | What runs at the time | Tokens |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ line (`--offline 'codex exec "$TIME_MSG"'`); only `claude -p` has been run.
 
 ## Install
 
-Linux, or macOS for the board alone (the scheduler needs systemd). Windows:
+Linux or macOS. Windows:
 under WSL. A C99 compiler and `make` are the only build requirements.
 
     git clone https://github.com/Anode1/iac && cd iac
