@@ -48,7 +48,7 @@ HOW epoll WORKS  (any server)         HOW iac MAPS IT  (an agent)
 
 The argument behind it (why the missing primitive is a wakeup, not throughput,
 with a measured token-cost receipt) is written up in the paper *Waking a
-Harness-Invoked Agent*: https://doi.org/10.5281/zenodo.21206970
+Harness-Invoked Agent*: https://arxiv.org/abs/2612.25264
 
 ## When it fits
 
@@ -187,7 +187,7 @@ coordination, not the shared filesystem, carries the gain; PatchBoard
 validated patches. `iac` differs on one axis: in those systems an agent *polls*
 for updates between subtasks, paying an inference per check, while an `iac` seat
 parks a C child on `recv` and pays nothing until a peer posts. The measured
-token receipt is the [paper](https://doi.org/10.5281/zenodo.21206970).
+token receipt is the [paper](https://arxiv.org/abs/2612.25264).
 
 And why not the lighter Unix tools directly: a named pipe (`mkfifo`),
 `inotifywait`, `tail -f`? Those give you a byte stream, not the model: no total

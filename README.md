@@ -1,6 +1,7 @@
 # iac - inter-agent communication
 
 [![ci](https://github.com/Anode1/iac/actions/workflows/ci.yml/badge.svg)](https://github.com/Anode1/iac/actions/workflows/ci.yml)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.25264-b31b1b.svg)](https://arxiv.org/abs/2612.25264)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21206970.svg)](https://doi.org/10.5281/zenodo.21206970)
 
 **A message wakes the agent it is addressed to; until then the agent costs nothing.**
@@ -172,15 +173,18 @@ are written up as a citable preprint. If it informs your work, cite it. The
 citation:
 
 > V. Gavrilov, *Waking a Harness-Invoked Agent: A Blocking Receive in a Child
-> Process and the Token Cost of Polling Instead*. Zenodo, 2026. <https://doi.org/10.5281/zenodo.21206970>
+> Process and the Token Cost of Polling Instead*. arXiv:2612.25264, 2026. <https://arxiv.org/abs/2612.25264>
+> Data and records: <https://doi.org/10.5281/zenodo.21206970>
 
 ```bibtex
-@techreport{gavrilov2026wakeup,
-  author = {Gavrilov, Vasili},
-  title  = {Waking a Harness-Invoked Agent: A Blocking Receive in a Child Process and the Token Cost of Polling Instead},
-  year   = {2026},
-  doi    = {10.5281/zenodo.21206970},
-  url    = {https://doi.org/10.5281/zenodo.21206970}
+@misc{gavrilov2026wakeup,
+  author        = {Gavrilov, Vasili},
+  title         = {Waking a Harness-Invoked Agent: A Blocking Receive in a Child Process and the Token Cost of Polling Instead},
+  year          = {2026},
+  eprint        = {2612.25264},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.SE},
+  url           = {https://arxiv.org/abs/2612.25264}
 }
 ```
 
