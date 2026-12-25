@@ -130,6 +130,24 @@ export MAIL_PASS=good
 # check logs in both ways and mails one line
 ok "check: reports" "sent one mail to me@example.org" "$(python3 "$bridge" check 2>&1)"
 ok "check: the mail arrived" "me@example.org|iac mail bridge: check|" "$(sent)"
+# a mail that cannot be sent is tried again for 20 minutes, sent once, and reported when it is given up
+tries() {   # tries FAILURES: mail_me with that many failed sends, the waits counted and not slept
+    python3 -B - "$HERE" "$1" 2>&1 <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import mail_bridge as b
+left, slept, sent = int(sys.argv[2]), [], []
+def send(to, subject, body):
+    global left
+    if left: left -= 1; raise OSError("no network")
+    sent.append(subject)
+b.smtp_send, b.time.sleep = send, slept.append
+b.mail_me("[time:call] Call the garage.")
+print("sent %d after %d s" % (len(sent), sum(slept)))
+PY
+}
+ok "no network at first: sent once when it is back" "sent 1 after 1270 s" "$(tries 4)"
+ok "no network at all: gives up and says so" "gave up on a message for me@example.org: [time:call] Call the garage." "$(tries 99)"
 # a wrong argument prints the usage
 out=$(python3 "$bridge" bogus 2>&1); okeq "unknown argument: exit 1" 1 $?; ok "unknown argument: usage" "usage:" "$out"
 

@@ -92,6 +92,7 @@ KEYS = "MAIL_USER MAIL_PASS MAIL_ME MAIL_IMAP MAIL_SMTP MAIL_AUTH MAIL_MAX IAC_R
 CONF = os.environ.get("MAIL_CONF") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "iac", "mail")
 IDLE_S = 1200                               # servers drop an IDLE near 30 minutes: renew before that
+SEND_WAITS = (0, 10, 60, 300, 900)          # wait (s), try to send, stop when it works: Wi-Fi is late after sleep
 
 
 def settings():
@@ -167,15 +168,15 @@ def smtp_send(to, subject, body):
 
 
 def mail_me(text, sender=""):
-    """One board message -> one mail to MAIL_ME. Three tries, then it is reported lost."""
+    """One board message -> one mail to MAIL_ME. Tried for 21 minutes, then it is reported lost."""
     first = text.strip().split("\n", 1)[0]
     subject = first if text.startswith("[") or not sender else "%s: %s" % (sender, first)
-    for attempt in range(3):
+    for wait in SEND_WAITS:
+        time.sleep(wait)
         try:
             return smtp_send(S["MAIL_ME"], subject, text + "\n")
         except (smtplib.SMTPException, OSError) as e:
             log("could not send mail (%s)" % e)
-            time.sleep(10 * attempt)
     log("gave up on a message for %s: %s" % (S["MAIL_ME"], first[:60]))
 
 

@@ -105,7 +105,8 @@ A handled mail is marked read, and only unread mail is looked at, so a restart
 posts nothing twice. A name new to the board starts at the end of the log, so
 the board's history is not mailed, and at most 30 board messages are mailed in
 an hour (`MAIL_MAX`); the rest wait in the log and follow. When the connection drops the bridge reconnects, after 5 s
-at first and up to 10 minutes between tries.
+at first and up to 10 minutes between tries. A mail that cannot be sent is tried
+five times over 21 minutes, and later messages wait behind it.
 
 To keep it running across logins and reboots: `make service bridge=mail`
 ([`INSTALL.md`](INSTALL.md)).
