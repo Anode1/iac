@@ -99,7 +99,7 @@ d_file()      { date -r "$1" '+%Y-%m-%d %H:%M'; }                              #
 rev()         { tac; }
 limit()       { local s=$1; shift; timeout -k 5 "$s" "$@"; }                   # exit 124 when cut off
 lock_take()   { exec 9>"$IAC_TASKS/.$1.lock"; flock -w 2 9; }
-lock_idle()   { flock -n "$IAC_TASKS/.$1.lock" true 2>/dev/null; }             # no run holds the task
+lock_idle()   { (exec 9>"$IAC_TASKS/.$1.lock"; flock -n 9) 2>/dev/null; }      # no run holds the task
 cal_ok()      { systemd-analyze calendar "$1" >/dev/null 2>&1; }
 units_dir()   { echo "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 timer_when()  { sed -n '1s/^# when: //p' "$UNITS/iac-time-$1.timer" 2>/dev/null; }   # the schedule the installed timer holds

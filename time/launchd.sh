@@ -78,17 +78,16 @@ limit() {                                        # TERM after $1 seconds, KILL 5
 }
 fi
 
-if ! command -v flock >/dev/null 2>&1; then      # the lock is a directory holding the pid of the run
-lock_take() {
-    local d=$IAC_TASKS/.$1.lock i=0 p
-    until mkdir "$d" 2>/dev/null; do
-        i=$((i + 1)); [ "$i" -le 20 ] || return 1
-        p=$(cat "$d/pid" 2>/dev/null) || p=''
-        if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$d"; else sleep 0.1; fi   # the holder died
-    done
-    echo $$ >"$d/pid"; LOCKDIR=$d; trap 'rm -rf "$LOCKDIR"' EXIT
+if ! command -v flock >/dev/null 2>&1; then      # the same flock(2) by perl: the kernel frees it when its holder ends, however it ends
+flock() {                                        # -w SECONDS FD, or -n FD
+    local s=0; [ "$1" = -n ] || { s=$2; shift; }
+    LC_ALL=C perl -e 'use Fcntl ":flock"; open my $f, ">&=", $ARGV[1] or exit 1; my $end = time + $ARGV[0];
+        until (flock $f, LOCK_EX | LOCK_NB) { exit 1 if time >= $end; select undef, undef, undef, 0.1 }' "$s" "$2"
 }
-lock_idle() { local p; p=$(cat "$IAC_TASKS/.$1.lock/pid" 2>/dev/null) || return 0; ! kill -0 "$p" 2>/dev/null; }
+# until 2026-12-26 the lock was a directory: one left behind goes (IAC_TASKS has no default yet here)
+for d in "${IAC_TASKS:-$HOME/.config/iac/tasks}"/.*.lock/; do
+    [ ! -d "$d" ] || { rm -f "${d}pid"; rmdir "$d"; }
+done
 fi
 
 # ---- schedules ----

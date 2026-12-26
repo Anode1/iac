@@ -155,6 +155,11 @@ ok "status: died" "died" "$("$TB" status | grep ghost.md)"
 # a background child of an offline command does not keep the task locked
 task l2 "when: hourly" "to: hub" 'offline: (sleep 5 >/dev/null 2>&1 &); echo started' "" "x"
 "$TB" run l2 2>/dev/null; out=$("$TB" run l2 2>&1); no "background child does not block the next firing" "still running" "$out"; drain >/dev/null
+# a lock directory left by an older version, its pid now another process's, does not block the task
+if ! command -v flock >/dev/null 2>&1; then
+    rm -f "$IAC_TASKS/.l2.lock"; mkdir "$IAC_TASKS/.l2.lock"; echo $$ >"$IAC_TASKS/.l2.lock/pid"
+    out=$("$TB" run l2 2>&1); no "an old lock directory does not block" "still running" "$out"; drain >/dev/null
+fi
 # remove clears the task's lock with it
 "$TB" remove l1 >/dev/null 2>&1; okeq "remove: no lock left" "" "$(ls -a "$IAC_TASKS" | grep 'l1')"
 
