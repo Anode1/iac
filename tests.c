@@ -761,6 +761,29 @@ int main(void)
     sh("R=%s; ./iac join $R a; ./iac join $R b; IAC_FROM=boss ./iac send $R '?' poison; ./iac recv $R a 1 >/dev/null 2>&1;"
        " for w in b a; do sleep 2; IAC_CLAIM_TTL=1 ./iac recv $R $w 1 >/dev/null 2>&1; done; sleep 2; IAC_CLAIM_TTL=1 ./iac recv $R b 1 >/dev/null 2>&1", room);
     IS("dead 3\n", sh("./iac tasks %s | cut -d' ' -f2,5", room), "the default: dead after three claims");
+    /* 93. a claim that cannot be written is an error, and the task waits: it is not passed over as a peer's */
+    snprintf(room, sizeof room, "%s/r93", base);
+    sh("R=%s; ./iac join $R w; IAC_FROM=boss ./iac send $R '?' first; ./iac recv $R w 1 >/dev/null 2>&1; IAC_FROM=boss ./iac send $R '?' second; chmod 500 $R/claims", room);
+    IS("2", sh("./iac recv %s w 1 >/dev/null 2>&1; printf %%d $?", room), "claims/ not writable: recv exits 2");
+    IS("second", sh("R=%s; chmod 700 $R/claims; ./iac recv $R w 1 2>/dev/null", room), "and the task is delivered once claims/ can be written");
+    IS("2", sh("R=%s; sleep 2; chmod 500 $R/claims; IAC_CLAIM_TTL=1 ./iac recv $R w 1 >/dev/null 2>&1; printf %%d $?; chmod 700 $R/claims", room), "an expired claim that cannot be taken over: exit 2, not a silent wait");
+    /* 94. a claim given back after another worker finished the task leaves it done */
+    snprintf(room, sizeof room, "%s/r94", base);
+    sh("R=%s; ./iac join $R a; ./iac join $R b; head -c 200000 /dev/zero | tr '\\0' x | IAC_FROM=boss ./iac send $R '?';"
+       " ( ./iac recv $R a 1 2>/dev/null | sleep 5 ) &"      /* a's delivery stalls on a pipe nobody reads, then fails */
+       " sleep 2; IAC_CLAIM_TTL=1 ./iac recv $R b 1 >/dev/null 2>$R.err; ./iac ack $R b $(sed -n 's/.*claim //p' $R.err); wait", room);
+    IS("done b\n", sh("./iac tasks %s | cut -d' ' -f2,3", room), "a stalled worker giving its claim back does not undo another's done");
+    /* 95. a task past its last claim reads as dead before any recv marks it, and any member closes it */
+    snprintf(room, sizeof room, "%s/r95", base);
+    sh("R=%s; ./iac join $R a; ./iac join $R c; IAC_FROM=boss ./iac send $R '?' job; ./iac recv $R a 1 >/dev/null 2>&1; sleep 2", room);
+    IS("dead\n", sh("IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=1 ./iac tasks %s | cut -d' ' -f2", room), "tasks: its only claim expired, so dead");
+    IS("0 done c\n", sh("R=%s; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=1 ./iac ack $R c $(./iac tasks $R | cut -d' ' -f1); printf '%%d ' $?; ./iac tasks $R | cut -d' ' -f2,3", room), "and a member who never held it closes it");
+    /* 96. a claim given back shows no age of decades, and ack of a task another member finished says so */
+    snprintf(room, sizeof room, "%s/r96", base);
+    sh("R=%s; ./iac join $R a; ./iac join $R b; IAC_FROM=boss ./iac send $R '?' job; ./iac recv $R a 1 1</dev/null 2>/dev/null", room);
+    IS("expired a 0s\n", sh("./iac tasks %s | cut -d' ' -f2-4", room), "tasks: a claim given back is expired, age 0");
+    sh("R=%s; ./iac recv $R b 1 >/dev/null 2>$R.err; ./iac ack $R b $(sed -n 's/.*claim //p' $R.err)", room);
+    HAS("already done", sh("R=%s; ./iac ack $R a $(sed -n 's/.*claim //p' $R.err) 2>&1", room), "ack of a task another member finished: already done");
 
     run("rm -rf %s", base);
     printf("%s\n", fails ? "FAILED" : "all passed");

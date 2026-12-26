@@ -1,4 +1,4 @@
-/* iac -- the "?" work queue: a job is won by one atomic O_CREAT|O_EXCL claim
+/* iac -- the "?" work queue: a job is won by one atomic link(2) of its claim file,
  * keyed on the log offset; an unacked claim past IAC_CLAIM_TTL is stolen and
  * re-delivered, so a crashed worker's task still runs, up to IAC_CLAIM_TRIES claims;
  * then it is dead and stays in the listing of iac tasks. Crash-recoverable, no coordinator.
@@ -6,8 +6,8 @@
 #ifndef IAC_CLAIM_H
 #define IAC_CLAIM_H
 
-int claim_fresh(const char *room, long id, const char *me);    /* win a fresh "?" at offset ID; 0 if a peer has it */
-/* steal+redeliver one expired claim (1 if so, -1 if stdout failed);
+int claim_fresh(const char *room, long id, const char *me);    /* win a fresh "?" at offset ID: 1; 0 a peer has it; -1 not written */
+/* steal+redeliver one expired claim (1 if so, -1 if stdout failed, -2 if the claim could not be written);
  * *wait: seconds until the next may expire, -1 if none */
 int recover_orphan(const char *room, const char *me, long *wait, int sep);
 void claim_abandon(const char *room, long id, const char *me);  /* give a claim back: it is expired at once */

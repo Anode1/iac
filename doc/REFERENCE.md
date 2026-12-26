@@ -36,37 +36,40 @@ Recipient field (`to`):
     ?          any one FREE member claims it - a work queue (competing consumers)
 
 `?` is competing-consumers: every idle member sees the task, but exactly one
-atomically claims it (an `O_CREAT|O_EXCL` create keyed on the message's log
-offset), so a "whoever is free" job runs once across a pool of workers with no
-coordinator. Every name is held by a process: an agent, or a bridge that carries
-a person's messages ([INTEGRATION.md](INTEGRATION.md)).
+atomically claims it (a claim file written beside and placed with `link(2)`,
+named by the message's log offset), so a "whoever is free" job runs once across a
+pool of workers with no coordinator. Every name is held by a process: an agent, or
+a bridge that carries a person's messages ([INTEGRATION.md](INTEGRATION.md)).
 
 A `?` claim is **crash-recoverable**. The worker `iac ack`s the task once it is
 done (a "done" marker in the claim file); a claim left unacked past
 `$IAC_CLAIM_TTL` seconds (default 300) is presumed dead and becomes re-claimable,
-so a job whose worker crashes mid-flight is re-run by the next free worker rather
-than lost. The steal is `flock`-serialized on the claim file, so exactly one
-worker re-claims. Recovery is a sweep of `claims/` keyed on log offset, not a
+so a job whose worker crashes mid-flight is re-run rather than lost: the next
+`recv` in the room takes it, which may be the same worker's (`drain` does not).
+The steal is `flock`-serialized on the claim file, so exactly one worker re-claims. Recovery is a sweep of `claims/` keyed on log offset, not a
 cursor rescan, so it works even after every worker has read past the frame.
 
 A task gets `$IAC_CLAIM_TRIES` claims (default 3: each one is a whole run by an
 agent). When the last one expires unacked the task is `dead`: it is not
 delivered again, compaction keeps it, and any member's `iac ack` closes it.
 
-A task that takes longer than the TTL is handed to a second worker while the
-first still runs, and three such hand-overs end it as dead. The worker on a long
+A task that takes longer than the TTL is delivered again while its first worker
+still runs, and after the third claim expires it is dead. The worker on a long
 task says it is alive, more often than the TTL:
 
     iac renew /tmp/room me <id>     # restart this claim's clock
 
-or the room runs with `IAC_CLAIM_TTL` above its longest task.
+or every member runs with `IAC_CLAIM_TTL` above the longest task. The room
+stores neither setting: each process reads `IAC_CLAIM_TTL` and
+`IAC_CLAIM_TRIES` from its own environment, and two members with different
+values disagree about which claims have expired.
 
 `iac tasks <room>` lists the `?` tasks, oldest first, one line each:
 
-    <id> <state> <holder or -> <seconds since>s <claims made> <sender>: <first line>
+    <id> <state> <holder or -> <seconds since>s <claims made> <sender>: <first line, up to 60 bytes>
 
 `<state>` is `pending` (no worker has taken it), `claimed`, `expired` (unacked
-past the TTL, the next free worker gets it), `dead`, `done`, or `damaged` (its
+past the TTL: the next `recv` takes it), `dead`, `done`, or `damaged` (its
 body is not whole).
 
 ## Use

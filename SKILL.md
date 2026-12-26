@@ -73,14 +73,15 @@ A `?` message is claimed by exactly one member. Its `recv` prints
 
     iac ack <room> <me> <id>
 
-Without the ack the task is handed to another worker after `$IAC_CLAIM_TTL`
-seconds (default 300), which is how a crashed worker's job still gets done.
+Without the ack the task is delivered again after `$IAC_CLAIM_TTL` seconds
+(default 300), to the next `recv` in the room, which is how a crashed worker's
+job still gets done.
 After 3 such claims (`$IAC_CLAIM_TRIES`) it is dead and no longer delivered.
 On a task that takes longer than that, say you are alive every few minutes:
 
     iac renew <room> <me> <id>
 
-    iac tasks <room>         # every task: pending, claimed, expired, dead or done
+    iac tasks <room>         # every task: pending, claimed, expired, dead, done or damaged
 
 A dead task is closed by any member's `ack`, once a person or the sender has
 looked at why nobody finished it.

@@ -141,7 +141,14 @@ static int scan1(const char *room, const char *me, const char *curp, int flags, 
             if (!mine) { cursor = next; continue; }
             whole = (log_body(&l, g_body, len) == 0);
             /* claim only a task that is whole: a damaged one must not be taken and then dropped */
-            if (whole && is_claim && !claim_fresh(room, cursor, me)) { cursor = next; continue; }
+            if (whole && is_claim) {
+                int c = claim_fresh(room, cursor, me);
+                if (c == 0) { cursor = next; continue; }
+                if (c < 0) {                            /* not a peer's claim: the task waits here */
+                    *err = die_at("cannot write a claim; the task stays unclaimed", room);
+                    got = -1; break;
+                }
+            }
         }
         if (!whole) {                                   /* not a frame, or its body does not match */
             /* A sender may have cut a torn tail and appended since the log was
@@ -222,7 +229,11 @@ int cmd_recv(const char *room, const char *me, int timeout_s, int all, int stale
         n = scan(room, me, curp, SCAN_CLAIMS | (all ? SCAN_SEP : SCAN_ONE), &rc);
         if (n != 0) { if (n > 0) rc = 0; break; }
         n = recover_orphan(room, me, &exp, all);                /* re-run a dead worker's task */
-        if (n != 0) { rc = n > 0 ? 0 : die("cannot write the message to stdout; it stays unread"); break; }
+        if (n != 0) {
+            rc = n > 0 ? 0 : n == -2 ? die_at("cannot write a claim; the task stays unclaimed", room)
+                           : die("cannot write the message to stdout; it stays unread");
+            break;
+        }
         if (stale_s > 0 && now_ms() >= next_alone) {
             if (presence_alone(room, me, stale_s)) {
                 fprintf(stderr, "iac: alone in %s (no peer active within %ds)\n", room, stale_s);

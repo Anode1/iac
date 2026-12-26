@@ -54,9 +54,10 @@ once per received message:
 
     # the driver -- a real program that can block
     while :; do
-        msg=$(iac recv "$ROOM" "$ME" 3600)   # park here == epoll_wait on the mailbox
-        invoke_model "$msg"                   # a message IS the prompt / the task
-    done                                      # never exit -- back to receive
+        msg=$(iac recv "$ROOM" "$ME" 3600) ||          # park here == epoll_wait on the mailbox
+            { [ $? -eq 1 ] && continue; break; }       # a timeout parks again, an error stops
+        invoke_model "$msg"                            # a message IS the prompt / the task
+    done                                               # back to receive after each message
 
 This is the actor model: the agent's whole life is a receive loop, and the
 message stream is the program. An agent that instead *finishes and returns*

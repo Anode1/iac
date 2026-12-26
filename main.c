@@ -109,10 +109,10 @@ static void usage(FILE *out)
         "is active within T secs, default 600)\n"
         "  iac drain <room> <me>            deliver ALL my queued messages at once, non-blocking (exit 1 if none)\n"
         "  iac ask   <room> <to> [text...]  send, then block for the reply (timeout $IAC_ASK_TIMEOUT)\n"
-        "  iac ack   <room> <me> <id>       mark a claimed \"?\" task done (id from recv's stderr)\n"
+        "  iac ack   <room> <me> <id>       mark a claimed \"?\" task done (id from recv's stderr); any member closes a dead one\n"
         "  iac renew <room> <me> <id>       still working on a claimed task: restart its clock (for one longer than the TTL)\n"
-        "  iac tasks <room>                 list the \"?\" tasks: id, state (pending claimed expired dead done),\n"
-        "                                   holder, seconds since, claims made, sender: first line\n"
+        "  iac tasks <room>                 list the \"?\" tasks: id, state (pending claimed expired dead done damaged),\n"
+        "                                   holder, seconds since, claims made, sender: first line, up to 60 bytes\n"
         "  iac join  <room> <me>            register and start at the log's end (skip backlog)\n"
         "  iac leave <room> <me>            drop registration\n"
         "  iac hold  <room> <me>            presence beacon: hold until killed (run in background)\n"
@@ -125,6 +125,7 @@ static void usage(FILE *out)
         "  IAC_FROM=<name>       sender name (default anon)\n"
         "  IAC_CLAIM_TTL=<secs>  a \"?\" task is re-claimable this long after an unacked claim (300)\n"
         "  IAC_CLAIM_TRIES=<n>   claims a \"?\" task gets before it is dead and no longer delivered (3)\n"
+        "                        each process reads its own: give every member of a room the same TTL and TRIES\n"
         "  IAC_ASK_TIMEOUT=<secs> how long `ask` waits for the reply (60)\n"
         "  IAC_POLL_MS=<ms>      also look every <ms>: for a mount where other hosts' writes raise no event\n",
         out);

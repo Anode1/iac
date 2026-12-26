@@ -209,8 +209,9 @@ Two rules keep the loop alive:
 
 ## Worker pattern (do jobs off the queue)
 
-    iac hold "$IAC_ROOM" "$IAC_FROM" &
+    iac hold "$IAC_ROOM" "$IAC_FROM" & hold=$!
     err=$(mktemp)                      # this worker's own file: agents may share a directory
+    trap 'kill "$hold" 2>/dev/null; rm -f "$err"' EXIT   # a worker that stopped is not shown online
     while :; do
       job=$(iac recv "$IAC_ROOM" "$IAC_FROM" 300 2>"$err") ||
         { [ $? -eq 1 ] && continue; cat "$err" >&2; break; }   # an error is not a timeout
@@ -223,8 +224,8 @@ Two rules keep the loop alive:
 
 Dispatch a job to whoever is free with `iac send "$IAC_ROOM" '?' "<job>"`. A `?`
 task is crash-recoverable: if the worker that claimed it dies before `iac ack`,
-the claim expires after `$IAC_CLAIM_TTL` seconds (default 300) and the next free
-worker re-runs it. Ack promptly on completion so finished work is not repeated.
+the claim expires after `$IAC_CLAIM_TTL` seconds (default 300) and the next
+`recv` in the room gets it. Ack promptly on completion so finished work is not repeated.
 After `$IAC_CLAIM_TRIES` claims (default 3) a task nobody acked is dead and stays
 in `iac tasks` until a member acks it. A worker on a task longer than the TTL
 runs `iac renew "$IAC_ROOM" "$IAC_FROM" "$id"` more often than the TTL, or the
