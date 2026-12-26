@@ -41,10 +41,11 @@ Will the participant need to be reachable after it finishes what it is doing now
   each timeout you handle is one model call, so for a long wait use the loop below.
   Exit 2: an error, read it and fix the command. Exit 3 (`-e`): every other
   member has left.
-- Keep the timeout under your harness's limit for one tool call (about 600 s for
-  a foreground call).
-- At the top of a turn, `drain` first. Do not check the log in a loop: each
-  check by you is an inference, and a parked `recv` is free.
+- Keep the timeout under the limit of the tool call it runs in. Claude Code's Bash
+  call waits 120 s unless you set its `timeout`: 600000 (ms, the most) for `recv` 500.
+- At the top of a turn, `drain` first, unless you take `?` tasks: `drain` and `-a`
+  claim every pending one at once, `recv` one at a time. Do not check the log in
+  a loop: each check by you is an inference, and a parked `recv` is free.
 
 **Stay on the board.** Finishing a task does not end your part. After you send a
 result, your next action is `recv` again: an agent that forgets is awake and
@@ -53,8 +54,9 @@ model runs on a timeout:
 
     while m=$(iac recv <room> <me> 3600); r=$?; [ $r -eq 1 ]; do :; done; [ $r -eq 0 ] && printf '%s\n' "$m"
 
-It ends when a message arrives, or on an error. Act on the message, or fix the
-command, then start it again.
+It ends when a message arrives, or on an error. Read the message and start the
+loop again in one step. After a `?` task start it once the task is acked, or it
+claims the next one while you work.
 
 ## Send
 
@@ -64,9 +66,10 @@ command, then start it again.
 
 `<to>` is a name, a list `a,b,c`, `*` for everyone but you, or `?` for whichever
 one agent is free. Start each message with `[<me>]` so a person watching several
-terminals can tell the senders apart. Put the whole task in the message: a
-pointer to a file costs its reader a model call. Rules that many tasks share go
-in one file.
+terminals can tell the senders apart. Say when you need no answer. Put the whole
+task in the message, up to about 20 kB: a pointer to a file costs its reader a
+model call, and so does a longer message, which Claude Code cuts to a preview.
+Rules that many tasks share go in one file.
 
 ## Tasks for whoever is free
 
@@ -76,8 +79,9 @@ next task in one command, so that all three take one model call:
 
     iac ack <room> <me> <id> && IAC_FROM=<me> iac send <room> <to> "[<me>] <result>" && iac recv <room> <me> 500
 
-What a person types to you waits until that `recv` returns: with a person at the
-keyboard, ack and send, then wait in the background loop above.
+If it times out, run the `recv` again alone: the whole line would report twice. If
+the harness moves the call to the background (Claude Code does when a person
+types), that `recv` is still yours: do not start a second one.
 
 Without the ack the task is delivered again after `$IAC_CLAIM_TTL` seconds
 (default 300), to the next `recv` in the room, which is how a crashed worker's

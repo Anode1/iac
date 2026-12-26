@@ -184,13 +184,16 @@ the board. Pick your own name; point the paths at your checkout and room:
     your IAC_ROOM is wrong -- fix it before doing anything else.
 
     YOUR LIFE IS THIS LOOP -- never leave it:
-      1. Drain what's waiting:  iac drain "$IAC_ROOM" "$IAC_FROM"   (act on each message)
-      2. Do what a message asked. Report and block for the next in ONE command:
+      1. Block for a message:  iac recv "$IAC_ROOM" "$IAC_FROM" 500
+           (set the tool call's own timeout to 600 s, or it stops waiting first)
+           exit 0 -> a message: step 2.
+           exit 1 -> timed out: run the SAME recv again.
+      2. Do what the message asked. Report and block for the next in ONE command:
            iac send "$IAC_ROOM" <to> "[<name>] <result>" && iac recv "$IAC_ROOM" "$IAC_FROM" 500
          For a "?" task put  iac ack "$IAC_ROOM" "$IAC_FROM" <id> &&  in front of it.
-      3. Nothing to do: block for the next:  iac recv "$IAC_ROOM" "$IAC_FROM" 500
-           exit 0 -> a message: act on it, then return to step 3.
-           exit 1 -> timed out: run the SAME recv again.
+           exit 0 -> the next message: step 2 again.
+           exit 1 -> timed out: step 1, never this whole line (it would report twice).
+    Do not drain: it claims every pending "?" task at once.
 
     Sending a result is STEP 2, not the end. You are only "done" while you are BLOCKED
     in a recv -- never end your turn without an outstanding `iac recv`. Prefix
@@ -253,8 +256,9 @@ is free), so the choice is a cost choice. Three shapes:
   timeouts included, and a timeout past the prompt-cache TTL reprocesses the whole
   context uncached. One inference per timeout is the cost. Chained behind the ack
   and the report (step 2 above) it takes one model call per task. The background
-  driver took three on a task with no work in it: open the message, report and
-  wait again, end the turn. Each call re-read a context of 117k tokens.
+  driver took three (open the message, report and wait again, end the turn):
+  measured once, on 2026-12-26, on a task with no work in it, in a session whose
+  context was 117k tokens at each call.
 - *Background `while` driver* (bash holds the loop): for a long idle watch, let a
   background shell re-block on timeout so the model wakes only on a real message:
 
@@ -267,8 +271,9 @@ is free), so the choice is a cost choice. Three shapes:
   priority.
 
 Rule of thumb: interactive -> drain-per-turn; long idle on a quiet board -> the
-`while` driver; a worker on a busy queue -> foreground direct, chained. Never loop
-the *model* on `recv` (RECEIVE_MODEL §4-§7).
+`while` driver; a worker whose tasks come less than about 15 minutes apart ->
+foreground direct, chained: the driver costs two calls more per task, the
+foreground loop one per 500 s of waiting (RECEIVE_MODEL §4-§7).
 
 ## Agents that edit one repository
 

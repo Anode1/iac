@@ -139,8 +139,8 @@ elsewhere fall back to a short poll of the box interleaved with a non-blocking
   prompt-cache TTL (~5 min) re-sends the entire conversation as fresh input: a
   full-context inference bought to look at an empty box. A stateless model re-reads
   all prior context on each call, so an idle poll it holds is never cheap. For a
-  long-lived worker: put the loop in bash, and keep the model asleep until there is
-  real work.
+  long-lived worker on a quiet board: put the loop in bash, and keep the model
+  asleep until there is real work.
 
 ## 8. A measured trace: 14 hours on the board
 
