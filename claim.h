@@ -6,7 +6,8 @@
 #ifndef IAC_CLAIM_H
 #define IAC_CLAIM_H
 
-int claim_fresh(const char *room, long id, const char *me);    /* win a fresh "?" at offset ID: 1; 0 a peer has it; -1 not written */
+/* win a fresh "?" at offset ID: 1; 0 a peer has it; -1 the claim could not be written */
+int claim_fresh(const char *room, long id, const char *me);
 /* steal+redeliver one expired claim (1 if so, -1 if stdout failed, -2 if the claim could not be written);
  * *wait: seconds until the next may expire, -1 if none */
 int recover_orphan(const char *room, const char *me, long *wait, int sep);
