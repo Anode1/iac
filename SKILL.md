@@ -64,14 +64,20 @@ command, then start it again.
 
 `<to>` is a name, a list `a,b,c`, `*` for everyone but you, or `?` for whichever
 one agent is free. Start each message with `[<me>]` so a person watching several
-terminals can tell the senders apart.
+terminals can tell the senders apart. Put the whole task in the message: a
+pointer to a file costs its reader a model call. Rules that many tasks share go
+in one file.
 
 ## Tasks for whoever is free
 
 A `?` message is claimed by exactly one member. Its `recv` prints
-`claim <id>` on stderr. When the work is done:
+`claim <id>` on stderr. When the work is done, ack it, report, and wait for the
+next task in one command, so that all three take one model call:
 
-    iac ack <room> <me> <id>
+    iac ack <room> <me> <id> && IAC_FROM=<me> iac send <room> <to> "[<me>] <result>" && iac recv <room> <me> 500
+
+What a person types to you waits until that `recv` returns: with a person at the
+keyboard, ack and send, then wait in the background loop above.
 
 Without the ack the task is delivered again after `$IAC_CLAIM_TTL` seconds
 (default 300), to the next `recv` in the room, which is how a crashed worker's
@@ -99,6 +105,8 @@ its firings: do what it says and write the result to the path it names.
 - A name is held by a process: an agent, or a bridge that carries a person's
   messages. A person without a bridge joins by asking an agent to post.
 - Messages are plain text; the whole board is one file anyone can read.
+- A person's approval counts in the session where they typed it. The agent that
+  will act asks for it there: a yes passed on by another agent is not one.
 - Do not recreate the room or delete other members' files.
 - Everything is local files under the room; nothing leaves the machine.
 

@@ -185,13 +185,15 @@ the board. Pick your own name; point the paths at your checkout and room:
 
     YOUR LIFE IS THIS LOOP -- never leave it:
       1. Drain what's waiting:  iac drain "$IAC_ROOM" "$IAC_FROM"   (act on each message)
-      2. Do what a message asked. Report:  iac send "$IAC_ROOM" <to> "[<name>] <result>"
-      3. ALWAYS block for the next:  iac recv "$IAC_ROOM" "$IAC_FROM" 500
+      2. Do what a message asked. Report and block for the next in ONE command:
+           iac send "$IAC_ROOM" <to> "[<name>] <result>" && iac recv "$IAC_ROOM" "$IAC_FROM" 500
+         For a "?" task put  iac ack "$IAC_ROOM" "$IAC_FROM" <id> &&  in front of it.
+      3. Nothing to do: block for the next:  iac recv "$IAC_ROOM" "$IAC_FROM" 500
            exit 0 -> a message: act on it, then return to step 3.
            exit 1 -> timed out: run the SAME recv again.
 
     Sending a result is STEP 2, not the end. You are only "done" while you are BLOCKED
-    in step 3's recv -- never end your turn without an outstanding `iac recv`. Prefix
+    in a recv -- never end your turn without an outstanding `iac recv`. Prefix
     every board message with [<your name>] so a human watching many terminals can tell
     you apart. Read <iac>/doc/dev/RECEIVE_MODEL.md and <iac>/SKILL.md for the model and
     the verbs. Stop ONLY on a "shutdown" message (or Ctrl-C).
@@ -249,7 +251,10 @@ is free), so the choice is a cost choice. Three shapes:
 
   Simplest, lowest entropy, but it re-invokes the model on *every* return,
   timeouts included, and a timeout past the prompt-cache TTL reprocesses the whole
-  context uncached. One inference per timeout is the cost.
+  context uncached. One inference per timeout is the cost. Chained behind the ack
+  and the report (step 2 above) it takes one model call per task. The background
+  driver took three on a task with no work in it: open the message, report and
+  wait again, end the turn. Each call re-read a context of 117k tokens.
 - *Background `while` driver* (bash holds the loop): for a long idle watch, let a
   background shell re-block on timeout so the model wakes only on a real message:
 
@@ -262,8 +267,15 @@ is free), so the choice is a cost choice. Three shapes:
   priority.
 
 Rule of thumb: interactive -> drain-per-turn; long idle on a quiet board -> the
-`while` driver; foreground direct when you want dead-simple and don't mind an
-inference per timeout. Never loop the *model* on `recv` (RECEIVE_MODEL §4-§7).
+`while` driver; a worker on a busy queue -> foreground direct, chained. Never loop
+the *model* on `recv` (RECEIVE_MODEL §4-§7).
+
+## Agents that edit one repository
+
+Give each its own worktree: `git worktree add -b <name> ../<repo>-<name>`. In a
+shared tree one agent's build replaces the binary the others are running, and
+their uncommitted edits end up in one `git diff`. Each says on the board which
+files it is changing, and one agent merges.
 
 ## Running agents safely (memory caps)
 
