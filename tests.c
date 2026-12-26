@@ -740,7 +740,8 @@ int main(void)
     /* 89. a task whose holders never ack is delivered IAC_CLAIM_TRIES times, then dead: listed, not delivered, closed by any member's ack */
     snprintf(room, sizeof room, "%s/r89", base);
     sh("R=%s; ./iac join $R a; ./iac join $R b; IAC_FROM=boss ./iac send $R '?' poison; ./iac recv $R a 1 >/dev/null 2>&1", room);
-    IS("poison", sh("sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv %s b 1 2>/dev/null", room), "an expired claim is delivered again: the second try");
+    IS("poison", sh("R=%s; sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv $R b 1 2>$R.err", room), "an expired claim is delivered again: the second try");
+    IS("try 2 of 2 claim 0\n", sh("cut -d' ' -f8- %s.err", room), "and recv says which try it is, the id still last");
     HAS("given up after 2 claims", sh("sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv %s a 1 2>&1 >/dev/null", room), "its tries used up: the task is given up, and says so");
     IS("dead 2\n", sh("./iac tasks %s | cut -d' ' -f2,5", room), "tasks: dead after two claims");
     IS("1", sh("sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv %s a 1 >/dev/null 2>&1; printf %%d $?", room), "a dead task is not delivered again");

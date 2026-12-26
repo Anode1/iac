@@ -75,7 +75,8 @@ A `?` message is claimed by exactly one member. Its `recv` prints
 
 Without the ack the task is delivered again after `$IAC_CLAIM_TTL` seconds
 (default 300), to the next `recv` in the room, which is how a crashed worker's
-job still gets done.
+job still gets done. That `recv` prints `try 2 of 3 claim <id>`: look first for
+what the earlier worker left.
 After 3 such claims (`$IAC_CLAIM_TRIES`) it is dead and no longer delivered.
 On a task that takes longer than that, say you are alive every few minutes:
 

@@ -132,19 +132,20 @@ static int claim_spent(int k, long epoch, int tries, long now)
 
 /* Steal claim ID iff unacked past TTL (under its lock, so one stealer wins): 1.
  * Done, dead or active: 0. Expired with its tries used up: it is marked dead,
- * never delivered again, and 2 says so. -1: the claim could not be written. */
-static int claim_steal(const char *room, long id, const char *me)
+ * never delivered again, and 2 says so. -1: the claim could not be written.
+ * TRIES gets the claims made on it, this one included. */
+static int claim_steal(const char *room, long id, const char *me, int *tries)
 {
     char clp[4096], who[256];
     long now = (long)time(NULL), epoch = 0;
-    int fd, k, tries, won = 0;
+    int fd, k, won = 0;
     if (claim_path(clp, sizeof clp, room, id) || (fd = claim_lock(clp)) < 0) return 0;
-    k = claim_read(fd, &epoch, who, &tries);
+    k = claim_read(fd, &epoch, who, tries);
     if ((k == CL_CLAIMED || k == CL_TORN) && now - epoch > claim_ttl()) {
-        if (tries >= claim_tries())
-            won = claim_put(clp, "dead", now, who[0] ? who : me, tries, 0) == 0 ? 2 : -1;
+        if (*tries >= claim_tries())
+            won = claim_put(clp, "dead", now, who[0] ? who : me, *tries, 0) == 0 ? 2 : -1;
         else
-            won = claim_put(clp, "claimed", now, me, tries + 1, 0) == 0 ? 1 : -1;
+            won = claim_put(clp, "claimed", now, me, ++*tries, 0) == 0 ? 1 : -1;
     }
     close(fd);
     return won;
@@ -232,7 +233,7 @@ int recover_orphan(const char *room, const char *me, long *wait, int sep)
     long ttl = claim_ttl(), now = (long)time(NULL);
     struct dirent *e;
     DIR *d;
-    int rc = 0, won;
+    int rc = 0, won, tries;
     *wait = -1;
     if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld) return 0;
     d = opendir(cld);
@@ -255,7 +256,7 @@ int recover_orphan(const char *room, const char *me, long *wait, int sep)
         if (log_frame(&l, off, from, to, &epoch, &len, &next) == FRAME_OK &&
             strcmp(from, me) != 0 &&
             log_body(&l, g_body, len) == 0 &&
-            (won = claim_steal(room, off, me)) != 0) {     /* 0: lost the race to another stealer */
+            (won = claim_steal(room, off, me, &tries)) != 0) {     /* 0: lost the race to another stealer */
             if (won < 0) { log_close(&l); rc = -2; break; }
             if (won == 2) {
                 fprintf(stderr, "iac: task %ld from %s is given up after %d claims (iac tasks shows it)\n",
@@ -263,7 +264,9 @@ int recover_orphan(const char *room, const char *me, long *wait, int sep)
                 log_close(&l);
                 continue;
             }
-            fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, off);
+            /* the id stays last: scripts take all that follows "claim " */
+            fprintf(stderr, "iac: from %s to ? at %ld try %d of %d claim %ld\n",
+                    from, epoch, tries, claim_tries(), off);
             if (fwrite(g_body, 1, len, stdout) != len || (sep && fputc('\n', stdout) == EOF) || fflush(stdout) != 0) {
                 claim_abandon(room, off, me);
                 rc = -1;

@@ -105,7 +105,8 @@ body is not whole).
     # the "drain first" move - clear the mailbox at the top of a turn, then act.
     iac drain /tmp/room me
 
-    # a "?" task carries a claim id on recv's stderr ("... claim <id>");
+    # a "?" task carries a claim id on recv's stderr ("... claim <id>", and
+    # "... try 2 of 3 claim <id>" when an earlier claim on it expired);
     # ack it when the work is done so it is never re-run.
     iac ack /tmp/room me <id>
 
