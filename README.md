@@ -102,10 +102,10 @@ Two shells:
 
 How an agent waits, as a background shell command of its harness:
 
-    while :; do m=$(iac recv /tmp/room me 3600) && { printf '%s\n' "$m"; break; }; done
+    while m=$(iac recv /tmp/room me 3600); r=$?; [ $r -eq 1 ]; do :; done; [ $r -eq 0 ] && printf '%s\n' "$m"
 
-The loop ends when a message arrives, and its exit re-invokes the agent holding
-the message. A bare `iac recv ... 300 &` also returns on its timeout, which is
+The loop ends when a message arrives or on an error, and its exit re-invokes the
+agent holding the message. A bare `iac recv ... 300 &` also returns on its timeout, which is
 a model call: 12 an hour on a quiet board.
 
 *Note: this is not a Ralph loop, because a pass runs `iac recv` blocked in the

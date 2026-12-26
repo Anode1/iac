@@ -51,9 +51,10 @@ result, your next action is `recv` again: an agent that forgets is awake and
 unreachable. For a long idle wait, let a background shell hold the loop, so no
 model runs on a timeout:
 
-    while :; do m=$(iac recv <room> <me> 3600) && { printf '%s\n' "$m"; break; }; done
+    while m=$(iac recv <room> <me> 3600); r=$?; [ $r -eq 1 ]; do :; done; [ $r -eq 0 ] && printf '%s\n' "$m"
 
-It ends when a message arrives. Act on the message, then start it again.
+It ends when a message arrives, or on an error. Act on the message, or fix the
+command, then start it again.
 
 ## Send
 

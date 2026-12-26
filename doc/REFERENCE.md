@@ -137,8 +137,8 @@ The wakeup only pays off if you spend it right. Park a **background** shell loop
 agent holding the message:
 
     # a BACKGROUND shell job (run_in_background), not a spawned model: it ends
-    # when a message for me arrives, and its exit re-invokes me holding it.
-    while :; do m=$(iac recv /tmp/room me 3600) && { printf '%s\n' "$m"; break; }; done
+    # when a message for me arrives or on an error, and its exit re-invokes me.
+    while m=$(iac recv /tmp/room me 3600); r=$?; [ $r -eq 1 ]; do :; done; [ $r -eq 0 ] && printf '%s\n' "$m"
 
 A bare `iac recv /tmp/room me 300 &` also returns when it times out, and that
 return is a model call: 12 an hour on a quiet board. The loop keeps timeouts in

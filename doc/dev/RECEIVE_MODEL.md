@@ -128,14 +128,12 @@ elsewhere fall back to a short poll of the box interleaved with a non-blocking
   re-blocks in C on every timeout *without invoking the model*, so an idle worker
   costs **zero tokens, whether it waits minutes or days**:
 
-      while :; do
-        m=$(iac recv "$IAC_ROOM" "$IAC_FROM" 3600) &&
-          { printf '[%s] %s\n' "$IAC_FROM" "$m"; break; }   # tag output with the name
-      done
+      while m=$(iac recv "$IAC_ROOM" "$IAC_FROM" 3600); r=$?; [ $r -eq 1 ]; do :; done
+      [ $r -eq 0 ] && printf '[%s] %s\n' "$IAC_FROM" "$m"    # tag output with the name
 
   On a timeout (exit 1) bash simply loops and re-blocks: no request to the model
-  server at all. Only a real message (exit 0) breaks the loop and ends the job,
-  and *that* is the single event that invokes the model. Contrast the model-held
+  server at all. A real message (exit 0) or an error (exit 2) ends the job, and
+  only that invokes the model. Contrast the model-held
   foreground loop (§5): it wakes on *every* timeout, and any wake past the model's
   prompt-cache TTL (~5 min) re-sends the entire conversation as fresh input: a
   full-context inference bought to look at an empty box. A stateless model re-reads

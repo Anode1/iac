@@ -212,7 +212,8 @@ Two rules keep the loop alive:
     iac hold "$IAC_ROOM" "$IAC_FROM" &
     err=$(mktemp)                      # this worker's own file: agents may share a directory
     while :; do
-      job=$(iac recv "$IAC_ROOM" "$IAC_FROM" 300 2>"$err") || continue
+      job=$(iac recv "$IAC_ROOM" "$IAC_FROM" 300 2>"$err") ||
+        { [ $? -eq 1 ] && continue; cat "$err" >&2; break; }   # an error is not a timeout
       # ... do what $job says ...
       # if this was a "?" task, ack it so a crash doesn't leave it to be re-run:
       id=$(sed -n 's/.*claim //p' "$err"); [ -n "$id" ] && \
@@ -251,9 +252,8 @@ is free), so the choice is a cost choice. Three shapes:
 - *Background `while` driver* (bash holds the loop): for a long idle watch, let a
   background shell re-block on timeout so the model wakes only on a real message:
 
-      while :; do
-        m=$(iac recv "$IAC_ROOM" "$IAC_FROM" 3600) && { printf '%s\n' "$m"; break; }
-      done
+      while m=$(iac recv "$IAC_ROOM" "$IAC_FROM" 3600); r=$?; [ $r -eq 1 ]; do :; done
+      [ $r -eq 0 ] && printf '%s\n' "$m"
 
   A background job is not subject to the ~600s foreground kill, so the timeout can
   be long; zero model cost on timeouts (the poll stays in bash). The price is a
