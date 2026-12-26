@@ -724,6 +724,43 @@ int main(void)
     snprintf(room, sizeof room, "%s/r86", base);
     sh("R=%s; for m in one two three; do IAC_FROM=a ./iac send $R bob $m; done; printf X | dd of=$R/log bs=1 seek=1 conv=notrunc 2>/dev/null", room);
     IS("1\n", sh("./iac log %s -n 1 2>/dev/null | grep -c -e two -e three", room), "log -n 1 after a damaged frame: the last frame only");
+    /* 87. log in a room with members and no message yet prints nothing; a path that is no room is an error */
+    snprintf(room, sizeof room, "%s/r87", base);
+    IS("|0", sh("R=%s; ./iac join $R bob; ./iac log $R -n 5 2>&1; printf '|%%d' $?", room), "log in a joined room with no messages: empty, exit 0");
+    IS("2", sh("./iac log %s/nowhere >/dev/null 2>&1; printf %%d $?", base), "log on a path that is no room: exit 2");
+    /* 88. tasks lists each "?" with its state: pending, then claimed by its worker, then done */
+    snprintf(room, sizeof room, "%s/r88", base);
+    sh("R=%s; ./iac join $R w; IAC_FROM=boss ./iac send $R '?' 'build the thing'; IAC_FROM=boss ./iac send $R w 'not a task'", room);
+    IS("pending - 0 boss: build the thing\n", sh("./iac tasks %s | cut -d' ' -f2,3,5-", room), "tasks: a fresh task is pending, mail is not listed");
+    sh("./iac recv %s w 1 >/dev/null 2>%s.err", room, room);
+    IS("claimed w 1 boss: build the thing\n", sh("./iac tasks %s | cut -d' ' -f2,3,5-", room), "tasks: claimed by its worker, one claim");
+    sh("R=%s; ./iac ack $R w $(sed -n 's/.*claim //p' $R.err)", room);
+    IS("done w 1\n", sh("./iac tasks %s | cut -d' ' -f2,3,5", room), "tasks: done after the ack");
+    IS("|0", sh("R=%s/r88b; ./iac join $R w; ./iac tasks $R 2>&1; printf '|%%d' $?", base), "tasks in a room with no message: empty, exit 0");
+    /* 89. a task whose holders never ack is delivered IAC_CLAIM_TRIES times, then dead: listed, not delivered, closed by any member's ack */
+    snprintf(room, sizeof room, "%s/r89", base);
+    sh("R=%s; ./iac join $R a; ./iac join $R b; IAC_FROM=boss ./iac send $R '?' poison; ./iac recv $R a 1 >/dev/null 2>&1", room);
+    IS("poison", sh("sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv %s b 1 2>/dev/null", room), "an expired claim is delivered again: the second try");
+    HAS("given up after 2 claims", sh("sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv %s a 1 2>&1 >/dev/null", room), "its tries used up: the task is given up, and says so");
+    IS("dead 2\n", sh("./iac tasks %s | cut -d' ' -f2,5", room), "tasks: dead after two claims");
+    IS("1", sh("sleep 2; IAC_CLAIM_TTL=1 IAC_CLAIM_TRIES=2 ./iac recv %s a 1 >/dev/null 2>&1; printf %%d $?", room), "a dead task is not delivered again");
+    IS("0 done\n", sh("R=%s; ./iac ack $R a $(./iac tasks $R | cut -d' ' -f1); printf '%%d ' $?; ./iac tasks $R | cut -d' ' -f2", room), "any member's ack closes a dead task");
+    /* 90. a claim file written before the count reads as one try */
+    snprintf(room, sizeof room, "%s/r90", base);
+    sh("R=%s; ./iac join $R w; IAC_FROM=boss ./iac send $R '?' old; ./iac recv $R w 1 >/dev/null 2>&1; f=$(ls $R/claims/*); printf 'claimed %%s w\\n' $(date +%%s) >$f", room);
+    IS("claimed w 1\n", sh("./iac tasks %s | cut -d' ' -f2,3,5", room), "a claim line without a count: one try");
+    /* 91. renew restarts the holder's clock: the task is not handed on, and the claim is not a failed try */
+    snprintf(room, sizeof room, "%s/r91", base);
+    sh("R=%s; ./iac join $R a; ./iac join $R b; IAC_FROM=boss ./iac send $R '?' long; ./iac recv $R a 1 >/dev/null 2>$R.err", room);
+    IS("0|1", sh("R=%s; sleep 2; ./iac renew $R a $(sed -n 's/.*claim //p' $R.err); printf '%%d|' $?; IAC_CLAIM_TTL=1 ./iac recv $R b 0 >/dev/null 2>&1; printf %%d $?", room), "renew: the holder keeps a task whose TTL had passed");
+    IS("claimed a 1\n", sh("IAC_CLAIM_TTL=1 ./iac tasks %s | cut -d' ' -f2,3,5", room), "renew: still its first claim");
+    IS("2", sh("R=%s; ./iac renew $R b $(sed -n 's/.*claim //p' $R.err) 2>/dev/null; printf %%d $?", room), "renew by a member who does not hold it: exit 2");
+    IS("2", sh("R=%s; id=$(sed -n 's/.*claim //p' $R.err); ./iac ack $R a $id; ./iac renew $R a $id 2>/dev/null; printf %%d $?", room), "renew of an acked task: exit 2");
+    /* 92. with no setting, a task is dead after three claims */
+    snprintf(room, sizeof room, "%s/r92", base);
+    sh("R=%s; ./iac join $R a; ./iac join $R b; IAC_FROM=boss ./iac send $R '?' poison; ./iac recv $R a 1 >/dev/null 2>&1;"
+       " for w in b a; do sleep 2; IAC_CLAIM_TTL=1 ./iac recv $R $w 1 >/dev/null 2>&1; done; sleep 2; IAC_CLAIM_TTL=1 ./iac recv $R b 1 >/dev/null 2>&1", room);
+    IS("dead 3\n", sh("./iac tasks %s | cut -d' ' -f2,5", room), "the default: dead after three claims");
 
     run("rm -rf %s", base);
     printf("%s\n", fails ? "FAILED" : "all passed");

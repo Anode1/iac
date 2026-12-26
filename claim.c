@@ -25,16 +25,27 @@ static long claim_ttl(void)
     return t > 315360000L ? 315360000L : t;            /* ten years */
 }
 
+/* Claims a task gets before it is given up as dead: one that kills or outlasts
+ * every worker would otherwise go round for ever. Three by default: each claim
+ * is a whole run by an agent, and after the third a person should look. */
+static int claim_tries(void)
+{
+    const char *s = getenv("IAC_CLAIM_TRIES");
+    long t;
+    if (s == NULL || (t = atol(s)) <= 0) return 3;
+    return t > 1000000L ? 1000000 : (int)t;
+}
+
 static int claim_path(char *b, size_t n, const char *room, long id)
 { int k = snprintf(b, n, "%s/claims/%ld", room, id); return (k > 0 && (size_t)k < n) ? 0 : -1; }
 
 /* Put a claim-state line at CLP in one step: written beside it, then linked
  * (FRESH: fails if a peer's claim is there) or renamed over it. A kill or a
  * full disk leaves the old claim or none, never an empty one. 0 on success. */
-static int claim_put(const char *clp, const char *state, long epoch, const char *who, int fresh)
+static int claim_put(const char *clp, const char *state, long epoch, const char *who, int tries, int fresh)
 {
     char tmp[4400], line[300];
-    int fd, ok, n = snprintf(line, sizeof line, "%s %ld %s\n", state, epoch, who);
+    int fd, ok, n = snprintf(line, sizeof line, "%s %ld %s %d\n", state, epoch, who, tries);
     int k = snprintf(tmp, sizeof tmp, "%s.%ld.tmp", clp, (long)getpid());
     if (n <= 0 || (size_t)n >= sizeof line || k <= 0 || (size_t)k >= sizeof tmp) return -1;
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -46,20 +57,25 @@ static int claim_put(const char *clp, const char *state, long epoch, const char 
     return ok ? 0 : -1;
 }
 
-/* Read the claim open at FD: 0 done, 1 claimed (EPOCH and WHO set), 2 not a
- * claim line (an older build killed mid-write): it counts as a claim made when
- * the file was last written, so it expires and the task is run again. */
-static int claim_read(int fd, long *epoch, char *who)
+enum { CL_DONE, CL_CLAIMED, CL_TORN, CL_DEAD };
+
+/* Read the claim open at FD: CL_DONE, CL_CLAIMED, CL_DEAD (EPOCH, WHO and TRIES
+ * set; a line from before the count has one try), or CL_TORN, not a claim line
+ * (an older build killed mid-write): it counts as a claim made when the file was
+ * last written, so it expires and the task is run again. */
+static int claim_read(int fd, long *epoch, char *who, int *tries)
 {
     char st[300];
     struct stat sb;
     ssize_t r = pread(fd, st, sizeof st - 1, 0);
     st[r > 0 ? r : 0] = '\0';
     who[0] = '\0';
-    if (sscanf(st, "done %ld %255s", epoch, who) >= 1) return 0;
-    if (sscanf(st, "claimed %ld %255s", epoch, who) >= 1) return 1;
+    *tries = 1;
+    if (sscanf(st, "done %ld %255s %d", epoch, who, tries) >= 1) return CL_DONE;
+    if (sscanf(st, "claimed %ld %255s %d", epoch, who, tries) >= 1) return CL_CLAIMED;
+    if (sscanf(st, "dead %ld %255s %d", epoch, who, tries) >= 1) return CL_DEAD;
     *epoch = fstat(fd, &sb) == 0 ? (long)sb.st_mtime : 0;
-    return 2;
+    return CL_TORN;
 }
 
 /* Open claim CLP and lock it. A steal or an ack replaces the file, so the file
@@ -84,26 +100,38 @@ int claim_fresh(const char *room, long id, const char *me)
     if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld ||
         claim_path(clp, sizeof clp, room, id)) return 0;
     mkdir(cld, 0700);                          /* there already, or the link below fails and says so */
-    return claim_put(clp, "claimed", (long)time(NULL), me, 1) == 0;
+    return claim_put(clp, "claimed", (long)time(NULL), me, 1, 1) == 0;
 }
 
 /* Give claim ID back: it is expired at once, so the next recv takes it. For a
  * task that was claimed and then could not be handed to its worker. */
 void claim_abandon(const char *room, long id, const char *me)
 {
-    char clp[4096];
-    if (claim_path(clp, sizeof clp, room, id) == 0) claim_put(clp, "claimed", 0, me, 0);
+    char clp[4096], who[256];
+    long epoch;
+    int fd, tries = 1;
+    if (claim_path(clp, sizeof clp, room, id)) return;
+    if ((fd = open(clp, O_RDONLY)) >= 0) { claim_read(fd, &epoch, who, &tries); close(fd); }
+    /* the delivery failed, not the task: this claim is not one of its tries */
+    claim_put(clp, "claimed", 0, me, tries > 0 ? tries - 1 : 0, 0);
 }
 
-/* Steal claim ID iff unacked past TTL (under its lock, so one stealer wins); done or active = lose. */
+/* Steal claim ID iff unacked past TTL (under its lock, so one stealer wins): 1.
+ * Done, dead or active: 0. Expired with its tries used up: it is marked dead,
+ * never delivered again, and 2 says so. */
 static int claim_steal(const char *room, long id, const char *me)
 {
     char clp[4096], who[256];
     long now = (long)time(NULL), epoch = 0;
-    int fd, won;
+    int fd, k, tries, won = 0;
     if (claim_path(clp, sizeof clp, room, id) || (fd = claim_lock(clp)) < 0) return 0;
-    won = claim_read(fd, &epoch, who) != 0 && now - epoch > claim_ttl() &&
-          claim_put(clp, "claimed", now, me, 0) == 0;
+    k = claim_read(fd, &epoch, who, &tries);
+    if ((k == CL_CLAIMED || k == CL_TORN) && now - epoch > claim_ttl()) {
+        if (tries >= claim_tries())
+            won = claim_put(clp, "dead", now, who[0] ? who : me, tries, 0) == 0 ? 2 : 0;
+        else
+            won = claim_put(clp, "claimed", now, me, tries + 1, 0) == 0;
+    }
     close(fd);
     return won;
 }
@@ -115,15 +143,35 @@ int cmd_ack(const char *room, const char *me, long id)
 {
     char clp[4096], who[256];
     long epoch;
-    int fd, k, rc;
+    int fd, k, rc, tries;
     if (claim_path(clp, sizeof clp, room, id)) return die_path();
     fd = claim_lock(clp);
     if (fd < 0) return die("no such claim (the id is the number recv printed after \"claim\")");
-    k = claim_read(fd, &epoch, who);
-    if (strcmp(who, me) != 0) rc = 3;
-    else if (k == 0) rc = 0;                                               /* acked before */
-    else rc = claim_put(clp, "done", (long)time(NULL), me, 0) == 0 ? 0 : 1;
+    k = claim_read(fd, &epoch, who, &tries);
+    if (k != CL_DEAD && strcmp(who, me) != 0) rc = 3;      /* a dead task has no holder: any member closes it */
+    else if (k == CL_DONE) rc = 0;                                         /* acked before */
+    else rc = claim_put(clp, "done", (long)time(NULL), me, tries, 0) == 0 ? 0 : 1;
     close(fd);
+    if (rc == 3) return die("that claim is held by another member");
+    return rc ? die("write failed") : 0;
+}
+
+/* The holder of claim ID is still working: its clock starts again, so the task
+ * is not handed to another worker and this claim does not count as failed. */
+int cmd_renew(const char *room, const char *me, long id)
+{
+    char clp[4096], who[256];
+    long epoch;
+    int fd, k, rc, tries;
+    if (claim_path(clp, sizeof clp, room, id)) return die_path();
+    fd = claim_lock(clp);
+    if (fd < 0) return die("no such claim (the id is the number recv printed after \"claim\")");
+    k = claim_read(fd, &epoch, who, &tries);
+    if (k == CL_DONE || k == CL_DEAD) rc = 4;
+    else if (strcmp(who, me) != 0) rc = 3;
+    else rc = claim_put(clp, "claimed", (long)time(NULL), me, tries, 0) == 0 ? 0 : 1;
+    close(fd);
+    if (rc == 4) return die("that task is closed");
     if (rc == 3) return die("that claim is held by another member");
     return rc ? die("write failed") : 0;
 }
@@ -133,11 +181,11 @@ static long claim_epoch(const char *clp)
 {
     char who[256];
     long epoch = -1;
-    int k, fd = open(clp, O_RDONLY);
+    int k, tries, fd = open(clp, O_RDONLY);
     if (fd < 0) return -1;
-    k = claim_read(fd, &epoch, who);
+    k = claim_read(fd, &epoch, who, &tries);
     close(fd);
-    return k == 0 ? -1 : epoch;
+    return (k == CL_DONE || k == CL_DEAD) ? -1 : epoch;
 }
 
 /* Is the "?" at offset ID finished (acked)? Compaction keeps a task that is not. */
@@ -145,11 +193,11 @@ int claim_done(const char *room, long id)
 {
     char clp[4096], who[256];
     long epoch;
-    int k, fd;
+    int k, tries, fd;
     if (claim_path(clp, sizeof clp, room, id) || (fd = open(clp, O_RDONLY)) < 0) return 0;
-    k = claim_read(fd, &epoch, who);
+    k = claim_read(fd, &epoch, who, &tries);
     close(fd);
-    return k == 0;
+    return k == CL_DONE;
 }
 
 /* One pass over claims/ (keyed by offset, so cursor-independent): steal one
@@ -165,7 +213,7 @@ int recover_orphan(const char *room, const char *me, long *wait, int sep)
     long ttl = claim_ttl(), now = (long)time(NULL);
     struct dirent *e;
     DIR *d;
-    int rc = 0;
+    int rc = 0, won;
     *wait = -1;
     if (snprintf(cld, sizeof cld, "%s/claims", room) >= (int)sizeof cld) return 0;
     d = opendir(cld);
@@ -188,7 +236,13 @@ int recover_orphan(const char *room, const char *me, long *wait, int sep)
         if (log_frame(&l, off, from, to, &epoch, &len, &next) == FRAME_OK &&
             strcmp(from, me) != 0 &&
             log_body(&l, g_body, len) == 0 &&
-            claim_steal(room, off, me)) {          /* lost the race to another stealer: skip */
+            (won = claim_steal(room, off, me)) != 0) {     /* 0: lost the race to another stealer */
+            if (won == 2) {
+                fprintf(stderr, "iac: task %ld from %s is given up after %d claims (iac tasks shows it)\n",
+                        off, from, claim_tries());
+                log_close(&l);
+                continue;
+            }
             fprintf(stderr, "iac: from %s to ? at %ld claim %ld\n", from, epoch, off);
             if (fwrite(g_body, 1, len, stdout) != len || (sep && fputc('\n', stdout) == EOF) || fflush(stdout) != 0) {
                 claim_abandon(room, off, me);
@@ -199,4 +253,44 @@ int recover_orphan(const char *room, const char *me, long *wait, int sep)
     }
     closedir(d);
     return rc;
+}
+
+/* The room's "?" tasks, oldest first, one line each: its id (what ack takes),
+ * its state, who holds or closed it, the seconds since, the claims made on it,
+ * the sender and the first line of the task.
+ *   pending   no worker has taken it
+ *   claimed   a worker holds it
+ *   expired   its holder did not ack within the TTL: the next free worker gets it
+ *   dead      it used up its claims and is not delivered again; ack closes it
+ *   done      acked
+ *   damaged   its body is not whole: nobody can run it */
+int cmd_tasks(const char *room)
+{
+    char from[IAC_FROM_BUF], to[IAC_TO_BUF], clp[4096], who[256];
+    long pos, epoch, next, now = (long)time(NULL), ttl = claim_ttl();
+    size_t len, n;
+    roomlog l;
+    int k = log_open(&l, room);
+    if (k == 1) return 0;                           /* no message yet, so no task */
+    if (k != 0) return k;
+    for (pos = l.base; (k = log_frame(&l, pos, from, to, &epoch, &len, &next)) != FRAME_END; pos = next) {
+        const char *state = "pending";
+        long since = epoch;
+        int tries = 0, fd;
+        if (k == FRAME_BAD) { next = log_resync(&l, pos); if (next <= pos) break; continue; }
+        if (strcmp(to, "?") != 0) continue;
+        who[0] = '\0';
+        if (log_body(&l, g_body, len) != 0) { state = "damaged"; len = 0; }
+        else if (claim_path(clp, sizeof clp, room, pos) == 0 && (fd = open(clp, O_RDONLY)) >= 0) {
+            int c = claim_read(fd, &since, who, &tries);
+            close(fd);
+            state = c == CL_DONE ? "done" : c == CL_DEAD ? "dead"
+                  : now - since > ttl ? "expired" : "claimed";
+        }
+        for (n = 0; n < len && n < 60 && g_body[n] != '\n' && g_body[n] != '\r'; n++) ;
+        if (printf("%ld %s %s %lds %d %s: %.*s\n", pos, state, who[0] ? who : "-",
+                   now > since ? now - since : 0, tries, from, (int)n, g_body) < 0) break;
+    }
+    log_close(&l);
+    return fflush(stdout) == 0 ? 0 : die("cannot write the tasks to stdout");
 }

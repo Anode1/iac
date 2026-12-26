@@ -49,6 +49,26 @@ than lost. The steal is `flock`-serialized on the claim file, so exactly one
 worker re-claims. Recovery is a sweep of `claims/` keyed on log offset, not a
 cursor rescan, so it works even after every worker has read past the frame.
 
+A task gets `$IAC_CLAIM_TRIES` claims (default 3: each one is a whole run by an
+agent). When the last one expires unacked the task is `dead`: it is not
+delivered again, compaction keeps it, and any member's `iac ack` closes it.
+
+A task that takes longer than the TTL is handed to a second worker while the
+first still runs, and three such hand-overs end it as dead. The worker on a long
+task says it is alive, more often than the TTL:
+
+    iac renew /tmp/room me <id>     # restart this claim's clock
+
+or the room runs with `IAC_CLAIM_TTL` above its longest task.
+
+`iac tasks <room>` lists the `?` tasks, oldest first, one line each:
+
+    <id> <state> <holder or -> <seconds since>s <claims made> <sender>: <first line>
+
+`<state>` is `pending` (no worker has taken it), `claimed`, `expired` (unacked
+past the TTL, the next free worker gets it), `dead`, `done`, or `damaged` (its
+body is not whole).
+
 ## Use
 
     # send (body from args, or stdin for exact/multi-line bytes).
@@ -188,7 +208,7 @@ The room directory holds the log and what is derived from it:
 | `log.end` | where the last whole append ended, the base again, and a CRC of the two |
 | `<name>.cur` | a member's cursor: the offset of its next unread frame, and a CRC of it |
 | `<name>.cur.lock` | empty; locked while that name reads, so two readers on one name take turns |
-| `claims/<offset>` | the state of the `?` task at that offset: `claimed` or `done`, when, by whom. Written beside and linked or renamed, so a kill leaves the old state |
+| `claims/<offset>` | the state of the `?` task at that offset: `claimed`, `done` or `dead`, when, by whom, and the claims made so far (a line without that count has one). Written beside and linked or renamed, so a kill leaves the old state |
 | `roster/<name>` | join time, pid, last seen |
 
 Offsets count from the room's first byte and never change, so a cursor, a claim

@@ -21,7 +21,13 @@ int cmd_log(const char *room, long tail)
     size_t len, n;
     roomlog l;
     int k = log_open(&l, room);
-    if (k == 1) return die_at("no log in room", room);
+    if (k == 1) {
+        /* members and no message yet: an empty log. No roster either: a wrong path. */
+        struct stat st;
+        if (snprintf(buf, sizeof buf, "%s/roster", room) < (int)sizeof buf &&
+            stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+        return die_at("no log in room", room);
+    }
     if (k != 0) return k;
     pos = l.base;
     if (tail > 0) {

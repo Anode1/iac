@@ -54,6 +54,8 @@ coordination are the same act.
 
     work queue          send ? "<job>"          dispatch to whoever is free
                         ack <me> <id>           mark a claimed ? done (else it re-runs after TTL)
+                        renew <me> <id>         still working: restart the claim's clock
+                        tasks                   each ? with its state: pending claimed expired dead done
 
     presence / observe  who                     name -> pid; online (parked/held) or "seen Ns ago"
                         hold <me>               presence beacon (background, for life)
@@ -222,6 +224,10 @@ Dispatch a job to whoever is free with `iac send "$IAC_ROOM" '?' "<job>"`. A `?`
 task is crash-recoverable: if the worker that claimed it dies before `iac ack`,
 the claim expires after `$IAC_CLAIM_TTL` seconds (default 300) and the next free
 worker re-runs it. Ack promptly on completion so finished work is not repeated.
+After `$IAC_CLAIM_TRIES` claims (default 3) a task nobody acked is dead and stays
+in `iac tasks` until a member acks it. A worker on a task longer than the TTL
+runs `iac renew "$IAC_ROOM" "$IAC_FROM" "$id"` more often than the TTL, or the
+task is handed on while it works.
 
 ## Who holds the receive loop
 

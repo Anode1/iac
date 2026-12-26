@@ -110,6 +110,9 @@ static void usage(FILE *out)
         "  iac drain <room> <me>            deliver ALL my queued messages at once, non-blocking (exit 1 if none)\n"
         "  iac ask   <room> <to> [text...]  send, then block for the reply (timeout $IAC_ASK_TIMEOUT)\n"
         "  iac ack   <room> <me> <id>       mark a claimed \"?\" task done (id from recv's stderr)\n"
+        "  iac renew <room> <me> <id>       still working on a claimed task: restart its clock (for one longer than the TTL)\n"
+        "  iac tasks <room>                 list the \"?\" tasks: id, state (pending claimed expired dead done),\n"
+        "                                   holder, seconds since, claims made, sender: first line\n"
         "  iac join  <room> <me>            register and start at the log's end (skip backlog)\n"
         "  iac leave <room> <me>            drop registration\n"
         "  iac hold  <room> <me>            presence beacon: hold until killed (run in background)\n"
@@ -121,6 +124,7 @@ static void usage(FILE *out)
         "env:\n"
         "  IAC_FROM=<name>       sender name (default anon)\n"
         "  IAC_CLAIM_TTL=<secs>  a \"?\" task is re-claimable this long after an unacked claim (300)\n"
+        "  IAC_CLAIM_TRIES=<n>   claims a \"?\" task gets before it is dead and no longer delivered (3)\n"
         "  IAC_ASK_TIMEOUT=<secs> how long `ask` waits for the reply (60)\n"
         "  IAC_POLL_MS=<ms>      also look every <ms>: for a mount where other hosts' writes raise no event\n",
         out);
@@ -147,15 +151,18 @@ int main(int argc, char **argv)
         if (argc != 4 || !ok_name(argv[3])) return die("usage: iac drain <room> <me>");
         return room_ok(argv[2], 1) ? 2 : cmd_drain(argv[2], argv[3]);
     }
-    if (strcmp(cmd, "ack") == 0) {
-        if (argc != 5 || !ok_name(argv[3])) return die("usage: iac ack <room> <me> <id>");
+    if (strcmp(cmd, "ack") == 0 || strcmp(cmd, "renew") == 0) {
+        int renew = cmd[0] == 'r';
+        if (argc != 5 || !ok_name(argv[3]))
+            return die(renew ? "usage: iac renew <room> <me> <id>" : "usage: iac ack <room> <me> <id>");
         char *end;
         long id;
         errno = 0;
         id = strtol(argv[4], &end, 10);                /* a log offset: not capped as the counts are */
         if (argv[4][0] < '0' || argv[4][0] > '9' || *end != '\0' || errno == ERANGE)
             return die("the claim id is the number recv printed after \"claim\"");
-        return room_ok(argv[2], 0) ? 2 : cmd_ack(argv[2], argv[3], id);
+        if (room_ok(argv[2], 0)) return 2;
+        return renew ? cmd_renew(argv[2], argv[3], id) : cmd_ack(argv[2], argv[3], id);
     }
     if (strcmp(cmd, "join") == 0) {
         if (argc != 4 || !ok_name(argv[3])) return die("usage: iac join <room> <me>");
@@ -176,6 +183,10 @@ int main(int argc, char **argv)
     if (strcmp(cmd, "compact") == 0) {
         if (argc != 3) return die("usage: iac compact <room>");
         return room_ok(argv[2], 0) ? 2 : cmd_compact(argv[2]);
+    }
+    if (strcmp(cmd, "tasks") == 0) {
+        if (argc != 3) return die("usage: iac tasks <room>");
+        return room_ok(argv[2], 0) ? 2 : cmd_tasks(argv[2]);
     }
     if (strcmp(cmd, "log") == 0) {
         long tail = 0;
