@@ -450,7 +450,7 @@ cmd_add() {
         esac
     done
     [ $# -ge 3 ] || die "$usage"
-    local name=$1 first; when=$2 to=$3; shift 3
+    local name=$1 first said; when=$2 to=$3; shift 3
     need_room; valid_name "$name"
     [ ! -e "$IAC_TASKS/$name.task" ] || die "task '$name' exists: change it with 'set $name <field> <value>', or remove it first"
     is_rcpt "$to" || die "<to> must be a board name, a,b,c, * or ?: '$to'"$'\n'"$usage"
@@ -462,8 +462,9 @@ cmd_add() {
     [ -n "${body//[[:space:]]/}" ] || die "empty message"$'\n'"$usage"
     first=1; installed && first=0
     mkdir -p "$IAC_TASKS"; write_task "$name"
+    said="added $name: $when -> $to   ($IAC_TASKS/$name.task)"      # sync_units loads every task into these fields
     sync_units || true
-    echo "added $name: $when -> $to   ($IAC_TASKS/$name.task)"
+    echo "$said"
     [ "$first" = 0 ] || linger_note
 }
 

@@ -53,6 +53,9 @@ no "interval timer is not Persistent" "Persistent" "$(timer e1)"
 # anything else is handed to systemd as written
 "$TB" add c4 "Mon 09:00" hub x >/dev/null 2>&1;        ok "weekday name" "OnCalendar=Mon 09:00" "$(timer c4)"
 "$TB" add c5 "hourly" hub x >/dev/null 2>&1;           ok "hourly" "OnCalendar=hourly" "$(timer c5)"
+# add confirms the task it added, whatever tasks come after it in the directory
+out=$("$TB" add a0 "daily 07:10" desk x 2>/dev/null)
+ok "add: names its own schedule and recipient" "added a0: $(sed -n 's/^when: //p' "$IAC_TASKS/a0.task" 2>/dev/null) -> desk" "$out"
 # a clock schedule catches up after downtime
 ok "calendar timer is Persistent" "Persistent=true" "$(timer c1)"
 # every generated timer is one systemd itself accepts
